@@ -107,18 +107,23 @@ var IgnoredErr error
 // that it cannot be swapped between the check and the read, through a
 // symlink, say), who owns it and who may write it.
 func readChecked(path string) error {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs // the note must say which directory
+	}
 	// Non-blocking: a FIFO swapped in after the Stat would block the open.
 	f, err := openNoBlock(path)
-	if err != nil {
-		return err
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return err // as for the server: one this user may not read
+	case err != nil:
+		// Gone, or replaced (by a socket, a symlink loop) since the
+		// search's Stat: ignored like a non-regular file, not fatal.
+		return fmt.Errorf("%w: %s: %v", errNotOwned, path, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
 		return err
-	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs // the note must say which directory
 	}
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("%w: %s: not a regular file", errNotOwned, path)

@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -67,5 +68,21 @@ func TestReadCheckedFIFO(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("readChecked blocked on a FIFO")
+	}
+}
+
+// A socket in netbootd.yml's place (open fails with ENXIO) is ignored, not fatal.
+func TestReadCheckedSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "netbootd.yml")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer l.Close()
+	if err := readChecked(path); !errors.Is(err, errNotOwned) {
+		t.Fatalf("socket: %v, want it ignored", err)
+	}
+	if err := readChecked(filepath.Join(t.TempDir(), "gone.yml")); !errors.Is(err, errNotOwned) {
+		t.Fatalf("missing file: %v, want it ignored", err)
 	}
 }

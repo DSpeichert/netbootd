@@ -49,7 +49,7 @@ func waitConns(t *testing.T, srv *Server, want int) {
 // write timeout, and its connection (and the open file) released.
 func TestSlowReaderDropped(t *testing.T) {
 	srv, _ := newTestServer(t, "http://127.0.0.1:1")
-	srv.writeTimeout = 300 * time.Millisecond
+	srv.setWriteTimeout(300 * time.Millisecond)
 	big := make([]byte, 64<<20)
 	if err := os.WriteFile(filepath.Join(srv.rootPath, "files", "big.img"), big, 0o644); err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestSlowReaderDropped(t *testing.T) {
 // total than the write timeout.
 func TestSteadyReaderNotDropped(t *testing.T) {
 	srv, _ := newTestServer(t, "http://127.0.0.1:1")
-	srv.writeTimeout = 1500 * time.Millisecond
+	srv.setWriteTimeout(1500 * time.Millisecond)
 	size := 24 << 20
 	if err := os.WriteFile(filepath.Join(srv.rootPath, "files", "big.img"), make([]byte, size), 0o644); err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestBodylessAfterSlowUpstream(t *testing.T) {
 	}))
 	defer up.Close()
 	srv, _ := newTestServer(t, up.URL+"/")
-	srv.writeTimeout = 300 * time.Millisecond
+	srv.setWriteTimeout(300 * time.Millisecond)
 	addr := serveReal(t, srv)
 	resp, err := http.Get("http://" + addr + "/up/x?spoof=10.0.0.5")
 	if err != nil {
@@ -183,7 +183,7 @@ func TestChunkedEndAfterPause(t *testing.T) {
 	}))
 	defer up.Close()
 	srv, _ := newTestServer(t, up.URL+"/")
-	srv.writeTimeout = 300 * time.Millisecond
+	srv.setWriteTimeout(300 * time.Millisecond)
 	srv.proxyIdle = 5 * time.Second
 	addr := serveReal(t, srv)
 	resp, err := http.Get("http://" + addr + "/up/x?spoof=10.0.0.5")
@@ -290,7 +290,7 @@ func TestEarlyHintsAfterSlowUpstream(t *testing.T) {
 	}))
 	defer up.Close()
 	srv, _ := newTestServer(t, up.URL+"/")
-	srv.writeTimeout = 300 * time.Millisecond
+	srv.setWriteTimeout(300 * time.Millisecond)
 	addr := serveReal(t, srv)
 	resp, err := http.Get("http://" + addr + "/up/x?spoof=10.0.0.5")
 	if err != nil {
@@ -307,7 +307,7 @@ func TestEarlyHintsAfterSlowUpstream(t *testing.T) {
 // deadline must still drop the connection.
 func TestPipelinedErrorsNeverRead(t *testing.T) {
 	srv, _ := newTestServer(t, "http://127.0.0.1:1")
-	srv.writeTimeout = 300 * time.Millisecond
+	srv.setWriteTimeout(300 * time.Millisecond)
 	addr := serveReal(t, srv)
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -328,4 +328,17 @@ func TestPipelinedErrorsNeverRead(t *testing.T) {
 		}
 	}
 	waitConns(t, srv, 0)
+}
+
+// net/http writes its own replies to requests it cannot parse (400, 431)
+// without calling the handler: http.Server.WriteTimeout is their only write
+// deadline. (Pipelined 404s that just fill the buffers, then a malformed
+// request, never read, held a connection forever without it. Reproducing
+// that takes a sweep over the number of 404s, too slow and load-sensitive
+// for a unit test; this checks the setting.)
+func TestServerWriteTimeoutSet(t *testing.T) {
+	srv, _ := newTestServer(t, "http://127.0.0.1:1")
+	if srv.httpServer.WriteTimeout != writeTimeout {
+		t.Fatalf("http.Server.WriteTimeout %v, want %v", srv.httpServer.WriteTimeout, writeTimeout)
+	}
 }

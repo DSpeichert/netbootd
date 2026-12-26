@@ -50,9 +50,15 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 	server = &Server{
 		httpServer: &http.Server{
 			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       10 * time.Second,
-			MaxHeaderBytes:    1 << 20,
-			IdleTimeout:       10 * time.Second,
+			// Armed by net/http for every request, before it is parsed:
+			// the only deadline on the replies net/http writes itself (400,
+			// 431, ...) without calling the handler. The handler moves it on
+			// per write (statusRecorder), so it does not cut off long
+			// downloads.
+			WriteTimeout:   writeTimeout,
+			ReadTimeout:    10 * time.Second,
+			MaxHeaderBytes: 1 << 20,
+			IdleTimeout:    10 * time.Second,
 		},
 		writeTimeout: writeTimeout,
 		proxyTransport: &http.Transport{
@@ -97,4 +103,10 @@ func (server *Server) SetLimits(total, perIP int) {
 	if perIP > 0 {
 		server.limits.perIP = perIP
 	}
+}
+
+// setWriteTimeout changes the write timeout (for tests).
+func (server *Server) setWriteTimeout(d time.Duration) {
+	server.writeTimeout = d
+	server.httpServer.WriteTimeout = d
 }
