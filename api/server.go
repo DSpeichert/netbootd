@@ -13,6 +13,7 @@ import (
 	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/manifest"
+	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 	// storepkg is an alias for the same package: NewServer's "store" parameter
 	// shadows the package name within its body, so ErrInvalidManifest needs a
@@ -35,6 +36,8 @@ type Server struct {
 	Events *events.Journal
 	// Discovered lists DHCP clients no manifest has; nil lists none.
 	Discovered *discovery.Registry
+	// Metrics is served at /metrics and counts reports; nil: 404.
+	Metrics *metrics.Metrics
 
 	// writeMu serializes attaches and manifest PUTs, so that what attach
 	// checks (ID, MAC, address free) still holds when it stores.
@@ -192,12 +195,20 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 			return
 		}
 		server.Events.Forget(vars["id"])
+		server.Metrics.Forget(vars["id"])
 
 		w.WriteHeader(http.StatusNoContent)
 	}).Methods("DELETE")
 
 	server.registerProfiles(r, authorization, rootPath)
 	server.registerDiscovery(r, authorization)
+
+	// GET /metrics (Prometheus)
+	r.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		if authorized(w, r, authorization) {
+			server.Metrics.Handler().ServeHTTP(w, r)
+		}
+	}).Methods("GET")
 
 	// GET|POST /api/self/suspend-boot
 	r.HandleFunc("/api/self/suspend-boot", func(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +275,7 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 			return
 		}
 		server.Events.Add(selfEvent(m.ID, events.TypeReport, status, r, spoofed))
+		server.Metrics.Report(m.ID)
 		w.WriteHeader(http.StatusOK)
 	}).Methods("GET", "POST")
 

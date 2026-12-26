@@ -48,19 +48,25 @@ func parseLocalIP(r *http.Request) (net.IP, error) {
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// fail answers a request that no mount is resolved for.
+	fail := func(msg string, status int) {
+		http.Error(w, msg, status)
+		h.server.Metrics.HTTPResponse(status)
+		h.server.Metrics.Transfer("http", "", false, 0)
+	}
 	raddr, err := parseRemoteIP(r)
 	if err != nil {
-		http.Error(w, "unable to determine remote address: "+err.Error(), http.StatusInternalServerError)
+		fail("unable to determine remote address: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	laddr, err := parseLocalIP(r)
 	if err != nil {
-		http.Error(w, "unable to determine local address: "+err.Error(), http.StatusInternalServerError)
+		fail("unable to determine local address: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		fail("method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -78,7 +84,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		spoofed = true
 		manifestRaddr = net.ParseIP(spoofIPs[0])
 		if manifestRaddr == nil {
-			http.Error(w, "unable to determine host address: invalid ip: "+spoofIPs[0], http.StatusBadRequest)
+			fail("unable to determine host address: invalid ip: "+spoofIPs[0], http.StatusBadRequest)
 			return
 		}
 	}
@@ -90,7 +96,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Str("client", raddr.String()).
 			Str("manifest_for", manifestRaddr.String()).
 			Msg("no manifest for client")
-		http.Error(w, "no manifest for client: "+raddr.String(), http.StatusNotFound)
+		fail("no manifest for client: "+raddr.String(), http.StatusNotFound)
 		return
 	}
 
@@ -122,7 +128,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Str("manifest_for", manifestRaddr.String()).
 			Int("status", status).
 			Msg("cannot serve request")
-		http.Error(w, http.StatusText(status), status)
+		fail(http.StatusText(status), status)
 		if !spoofed {
 			h.record(manifest.ID, r, raddr, "", status, 0, err)
 		}
@@ -161,6 +167,8 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Int("status", status).
 			Int64("sent", rec.written).
 			Msg(msg)
+		h.server.Metrics.HTTPResponse(status)
+		h.server.Metrics.Transfer("http", string(file.Kind), err == nil && status < 400, rec.written)
 		if !spoofed {
 			h.record(manifest.ID, r, raddr, file.Kind, status, rec.written, err)
 		}

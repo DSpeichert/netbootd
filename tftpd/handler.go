@@ -30,6 +30,7 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 			Str("path", filename).
 			Str("client", raddr.IP.String()).
 			Msg("no manifest for client")
+		server.Metrics.Transfer("tftp", "", false, 0)
 		return errors.New("no manifest for client: " + raddr.IP.String())
 	}
 
@@ -123,6 +124,7 @@ func clientError(err error) error {
 }
 
 func (server *Server) record(manifestID, filename string, kind serve.Kind, sent int64, err error) {
+	server.Metrics.Transfer("tftp", string(kind), err == nil, sent)
 	fields := map[string]string{"path": filename, "sent": strconv.FormatInt(sent, 10)}
 	if kind != "" {
 		fields["kind"] = string(kind)

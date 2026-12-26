@@ -11,6 +11,7 @@ import (
 	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/httpd"
+	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/DSpeichert/netbootd/syslogd"
 	"github.com/DSpeichert/netbootd/tftpd"
@@ -113,6 +114,29 @@ var serverCmd = &cobra.Command{
 		journal := events.New(viper.GetInt("events.limit"))
 		discovered := discovery.New(viper.GetInt("discovery.limit"))
 		journal.Exists = func(id string) bool { return st.Find(id) != nil }
+		counters := metrics.New(metrics.Gauges{
+			Manifests: func() (total, suspended int) {
+				all := st.GetAll()
+				for _, m := range all {
+					if m.Suspended {
+						suspended++
+					}
+				}
+				return len(all), suspended
+			},
+			Profiles: func() int { return len(st.GetAllProfiles()) },
+			// GET /api/discovered drops clients that have a manifest by now
+			// (made by a PUT, -m, or an attach racing their DHCP); so does this.
+			Discovered: func() int {
+				n := 0
+				for _, c := range discovered.List() {
+					if mac, err := net.ParseMAC(c.MAC); err == nil && st.FindByMAC(mac) == nil {
+						n++
+					}
+				}
+				return n
+			},
+		})
 
 		hints := config.ServerHints{
 			HttpPort:   viper.GetInt("http.port"),
@@ -127,6 +151,7 @@ var serverCmd = &cobra.Command{
 		}
 		dhcpServer.Events = journal
 		dhcpServer.Discovered = discovered
+		dhcpServer.Metrics = counters
 		go dhcpServer.Serve()
 
 		var addressIP net.IP
@@ -152,6 +177,7 @@ var serverCmd = &cobra.Command{
 			log.Fatal().Err(err).Msg("Failed to bind TFTP server")
 		}
 		tftpServer.Events = journal
+		tftpServer.Metrics = counters
 		go tftpServer.Serve(connTftp)
 
 		// HTTP service
@@ -167,6 +193,7 @@ var serverCmd = &cobra.Command{
 			log.Fatal().Err(err).Msg("Failed to bind HTTP API server")
 		}
 		httpServer.Events = journal
+		httpServer.Metrics = counters
 		go httpServer.Serve(connHttp)
 		log.Info().Interface("addr", connHttp.Addr()).Msg("HTTP listening")
 
@@ -185,6 +212,7 @@ var serverCmd = &cobra.Command{
 			log.Fatal().Err(err).Msg("Failed to bind TCP Syslog server")
 		}
 		syslogServer.Events = journal
+		syslogServer.Metrics = counters
 		go syslogServer.Serve()
 		log.Info().Interface("syslog", syslogAddr).Msg("Syslog listening...")
 
@@ -195,6 +223,7 @@ var serverCmd = &cobra.Command{
 		}
 		apiServer.Events = journal
 		apiServer.Discovered = discovered
+		apiServer.Metrics = counters
 		connApi, err := net.ListenTCP("tcp", &net.TCPAddr{
 			IP:   addressIP,
 			Port: viper.GetInt("api.port"), // HTTP

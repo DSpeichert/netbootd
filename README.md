@@ -237,6 +237,27 @@ curl -X POST -H 'Content-Type: application/json' -d '{"profile": "workers"}' \
   "http://netbootd:8081/api/discovered/52:54:00:12:34:56/attach"
 ```
 
+## Metrics
+
+`GET /metrics` on the API port serves Prometheus metrics. It needs the `Authorization` header like the rest of the API
+when `api.authorization` is set; with `authorization: "Bearer <token>"` in netbootd's config, a scrape config with
+`authorization: {type: Bearer, credentials: <token>}` sends exactly that.
+
+| Metric | Labels | What |
+|---|---|---|
+| `netbootd_dhcp_replies_total` | `type` (OFFER, ACK) | DHCP replies sent |
+| `netbootd_dhcp_ignored_total` | `reason` (`unknown_mac`, `other_server`, `no_interface`, `unsupported`, `send_failed`) | DHCP requests not answered: from an unknown MAC, meant for another server, on an interface netbootd cannot tell, of a type netbootd does not answer (such as RELEASE), or whose reply could not be sent |
+| `netbootd_transfers_total` | `protocol` (tftp, http), `kind` (mount kind, `none` if nothing was resolved), `result` (ok, error) | TFTP and HTTP requests |
+| `netbootd_transfer_bytes_total` | `protocol`, `kind` | Bytes sent |
+| `netbootd_http_responses_total` | `code` | HTTP responses (0: none was written) |
+| `netbootd_syslog_messages_total` | `attributed` (true, false) | Syslog messages, by whether a manifest has the sender's address |
+| `netbootd_reports_total` | | Statuses reported through `/api/self/report` |
+| `netbootd_boot_to_report_seconds` | | Histogram: time from the start of a network boot to the machine's next report. A boot starts with the last DHCP reply that gave the machine's PXE or UEFI HTTP boot firmware a boot file, or that gave iPXE one when no boot was being timed or the timed one started more than 2 minutes earlier (a machine whose boot ROM is iPXE); iPXE chainloaded by the firmware is the same boot. A report with no boot since the previous one is not observed |
+| `netbootd_manifests`, `netbootd_manifests_suspended`, `netbootd_profiles`, `netbootd_discovered_clients` | | Current counts (discovered clients: those `GET /api/discovered` lists) |
+
+Spoofed HTTP requests (`?spoof=`) are counted, though they are not recorded as events. The Go runtime and process
+metrics (`go_*`, `process_*`) are included.
+
 ## HTTP API
 
 When `api.authorization` is set, every endpoint except `/api/self/*` requires an `Authorization` header with exactly
@@ -472,5 +493,6 @@ manifests are mutable via the API afterwards.
 * [x] Manifest persistence (API-configured manifests can persist to disk or sqlite)
 * [x] Pluggable store backends (memory, disk, sqlite; e.g. Redis/Etcd can follow)
 * [x] Profiles: settings shared by many manifests, with address pools
+* [x] Prometheus metrics
 * [x] Notifications (long-polling events API; machines can report their own status)
 * [x] Per-manifest logs available over API

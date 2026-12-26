@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 )
 
@@ -165,5 +166,22 @@ func TestProfileEmptyBody(t *testing.T) {
 		if w := authed(t, srv, "PUT", "/api/profiles/w", c.body, c.ctype); w.Code != http.StatusCreated {
 			t.Errorf("explicit empty profile %q: %d %s", c.body, w.Code, w.Body)
 		}
+	}
+}
+
+func TestMetricsEndpoint(t *testing.T) {
+	srv := newProfilesServer(t)
+	if w := authed(t, srv, "GET", "/metrics", "", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("without metrics: %d", w.Code)
+	}
+	srv.Metrics = metrics.New(metrics.Gauges{Profiles: func() int { return len(srv.store.GetAllProfiles()) }})
+	if w := authed(t, srv, "GET", "/metrics", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "netbootd_profiles 0") {
+		t.Fatalf("metrics: %d %s", w.Code, w.Body.String()[:200])
+	}
+	r := httptest.NewRequest("GET", "/metrics", nil)
+	w := httptest.NewRecorder()
+	srv.router.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("without authorization: %d", w.Code)
 	}
 }
