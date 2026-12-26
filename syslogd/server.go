@@ -1,6 +1,7 @@
 package syslogd
 
 import (
+	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -15,6 +16,8 @@ type Server struct {
 	logger zerolog.Logger
 	store  store.Store
 	ch     syslog.LogPartsChannel
+	// Events, if set, records messages from known machines.
+	Events *events.Journal
 }
 
 func NewServer(store store.Store) (server *Server, err error) {

@@ -1,6 +1,6 @@
 """Assertions for the netbootd end-to-end test; run by run.sh inside the test namespace.
 
-Usage: checks.py services | persistence | mark <name> | chain | boot | suspended
+Usage: checks.py services | persistence | mark <name> | wait <name> <query> <secs> | chain | boot | suspended
 
 Standard library only. Talks to netbootd at 10.99.0.1 and sends "probe" traffic
 from 10.99.0.50 (the probe manifest's address). E2E_WORK is the run's work
@@ -35,9 +35,9 @@ def check(name, ok, detail=""):
         failures.append(name)
 
 
-def req(method, port, path, src=None, headers=None, body=None):
+def req(method, port, path, src=None, headers=None, body=None, timeout=10):
     """Returns (status, headers, body bytes)."""
-    conn = http.client.HTTPConnection(SERVER, port, timeout=10, source_address=(src, 0) if src else None)
+    conn = http.client.HTTPConnection(SERVER, port, timeout=timeout, source_address=(src, 0) if src else None)
     conn.request(method, path, body=body, headers=headers or {})
     resp = conn.getresponse()
     data = resp.read()
@@ -132,6 +132,15 @@ def log_since(name):
     with open(os.path.join(WORK, f"mark.{name}")) as f:
         offset = int(f.read())
     return log_text()[offset:]
+
+
+def get_events(mid, query="", timeout=20):
+    """Returns (events list, next-after) from the events API."""
+    st, hdr, body = req("GET", API_PORT, f"/api/manifests/{mid}/events?{query}", headers={**AUTH, "Accept": "application/json"},
+                        timeout=timeout)
+    if st != 200:
+        raise RuntimeError(f"events API: {st} {body[:100]!r}")
+    return json.loads(body), int(hdr["X-Netbootd-Next-After"])
 
 
 def get_manifest(mid):
@@ -269,6 +278,54 @@ def services():
         time.sleep(0.2)
     check("syslog over UDP", f"{tag}-UDP" in log_text())
     check("syslog over TCP", f"{tag}-TCP" in log_text())
+    # From 10.99.0.1, which no manifest has; its hostname field names client1, which must not matter.
+    unknown = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    unknown.bind((SERVER, 0))
+    unknown.sendto(f"<13>Dec 25 12:00:00 e2e-client e2e: {tag}-UNKNOWN".encode(), (SERVER, SYSLOG_PORT))
+    unknown.close()
+    deadline = time.time() + 5
+    while time.time() < deadline and f"{tag}-UNKNOWN" not in log_text():
+        time.sleep(0.2)
+    line = next((l for l in log_text().splitlines() if f"{tag}-UNKNOWN" in l), None)
+    check("syslog from an address without a manifest is logged unattributed", line is not None and "manifest=" not in line, line)
+
+    print("# Events and logs")
+    st, hdr, body = req("GET", API_PORT, "/api/manifests/probe/logs", headers=AUTH)
+    lines = body.decode().splitlines()
+    check("logs: probe's syslog messages, as text", st == 200 and any(l.endswith(f"probe e2e: {tag}-UDP") for l in lines)
+          and any(l.endswith(f"{tag}-TCP") for l in lines), lines[-3:])
+    st, _, body = req("GET", API_PORT, "/api/manifests/client1/logs", headers=AUTH)
+    check("logs: messages from other addresses are not attributed", st == 200 and tag.encode() not in body, body[-200:])
+    check("logs: messages from an address without a manifest are in no manifest's logs",
+          not any(l.endswith(f"{tag}-UNKNOWN") for l in lines), lines[-3:])
+    st, _, _ = req("GET", API_PORT, "/api/manifests/probe/logs")
+    check("logs need authorization", st == 403, st)
+
+    evs, _ = get_events("probe")
+    kinds = {(e["type"], e["message"]) for e in evs}
+    check("events: HTTP and TFTP transfers recorded", ("http", "/hello.txt") in kinds and ("tftp", "files/sub/nested.txt") in kinds, sorted(kinds)[:10])
+    check("events: suspend and unsuspend recorded", ("suspend", "boot suspended") in kinds and ("unsuspend", "boot unsuspended") in kinds)
+    http_ev = [e for e in evs if e["type"] == "http" and e["message"] == "/files/payload.txt"]
+    check("events: HTTP event has status, size and kind",
+          http_ev and http_ev[-1].get("fields", {}).get("status") == "200" and http_ev[-1].get("fields", {}).get("sent") == "26"
+          and http_ev[-1].get("fields", {}).get("kind") == "localDir", http_ev[-1:] or None)
+    miss = [e for e in evs if e["type"] == "http" and e["message"] == "/nope"]
+    check("events: failed request has its status", miss and miss[-1].get("fields", {}).get("status") == "404", miss[-1:] or None)
+    dhcp = [e for e in get_events("client1", "type=dhcp")[0]]
+    check("events: DHCP offers recorded with boot file",
+          {e.get("fields", {}).get("bootFile") for e in dhcp} >= {"undionly.kpxe", "ipxe.efi", "ipxe_arm64.efi", "boot.ipxe"},
+          [e["message"] for e in dhcp])
+
+    check("events: spoofed HTTP requests are not recorded for the spoofed machine",
+          get_events("client1", "type=http")[0] == [])
+
+    _, now = get_events("probe", "after=now")
+    st, _, _ = req("POST", API_PORT, "/api/self/report?status=installed", src=PROBE)
+    evs, _ = get_events("probe", f"after={now}&wait=5s&type=report")
+    check("report: machine reports a status, waiter sees it", st == 200 and [e["message"] for e in evs] == ["installed"], (st, evs))
+    start = time.time()
+    evs, _ = get_events("probe", "after=now&wait=1&type=report")
+    check("wait: times out with an empty list", evs == [] and 0.9 < time.time() - start < 5, (evs, time.time() - start))
 
 
 def persistence():
@@ -291,6 +348,8 @@ def set_stage(stage):
 def mark(name):
     with open(os.path.join(WORK, f"mark.{name}"), "w") as f:
         f.write(str(len(log_text())))
+    with open(os.path.join(WORK, f"after.{name}"), "w") as f:
+        f.write(str(get_events("client1", "after=now")[1]))
     if name == "chain":
         set_stage("chain")
     elif name == "boot":
@@ -298,6 +357,22 @@ def mark(name):
     if name == "suspended":
         st, _, _ = req("POST", API_PORT, f"/api/self/suspend-boot?spoof={CLIENT_IP}", headers=AUTH)
         check("suspend client1 (spoofed, authorized)", st == 200, st)
+
+
+def after(name):
+    with open(os.path.join(WORK, f"after.{name}")) as f:
+        return int(f.read())
+
+
+def wait(name, query, secs):
+    """Long-polls client1's events from mark <name>; run.sh starts this before booting."""
+    # The API caps one wait at 10 minutes; poll again until secs are used up.
+    deadline, evs = time.time() + int(secs), []
+    while not evs and time.time() < deadline:
+        left = max(1, int(deadline - time.time()))
+        evs, _ = get_events("client1", f"after={after(name)}&{query}&wait={left}", timeout=min(left, 600) + 15)
+    with open(os.path.join(WORK, f"wait.{name}"), "w") as f:
+        json.dump(evs, f)
 
 
 def serial(name):
@@ -314,6 +389,12 @@ def chain():
     m = re.search(r"path=/beacon/chained\?chip=(\S*)", log)
     check("bundled undionly.kpxe ran: fetched the script again and reported back",
           m is not None and m.group(1) not in ("", "virtio-net"), m.group(0) if m else None)
+    evs, _ = get_events("client1", f"after={after('chain')}")
+    steps = [(e["type"], e["message"].split(" ")[0] if e["type"] == "dhcp" else e["message"]) for e in evs]
+    want = [("dhcp", "OFFER"), ("dhcp", "ACK"), ("tftp", "boot.ipxe"), ("tftp", "undionly.kpxe"),
+            ("dhcp", "OFFER"), ("dhcp", "ACK"), ("tftp", "boot.ipxe"), ("http", "/beacon/chained")]
+    it = iter(steps)
+    check("events: the chain boot, in order", all(w in it for w in want), steps)
 
 
 def boot():
@@ -327,9 +408,34 @@ def boot():
     check("Alpine took its DHCP lease from netbootd", f"udhcpc: lease of {CLIENT_IP} obtained from {SERVER}" in con,
           con.strip().splitlines()[-1:] if con.strip() else "empty serial log")
 
+    try:
+        with open(os.path.join(WORK, "wait.boot")) as f:
+            waited = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        waited = None
+    check("wait: long poll started before power-on returned the initramfs request",
+          isinstance(waited, list) and [e.get("message") for e in waited] == ["/alpine/initramfs-virt"],
+          waited if waited is not None else "no result: the long poll failed or was stopped after the boot")
+    evs, _ = get_events("client1", f"after={after('boot')}")
+    steps = [(e["type"], e["message"].split(" ")[0] if e["type"] == "dhcp" else e["message"]) for e in evs]
+    want = [("dhcp", "OFFER"), ("dhcp", "ACK"), ("tftp", "boot.ipxe"), ("http", "/beacon/script"),
+            ("http", "/files/payload.txt"), ("http", "/alpine/vmlinuz-virt"), ("http", "/alpine/initramfs-virt"),
+            ("dhcp", "OFFER"), ("dhcp", "ACK")]
+    it = iter(steps)
+    check("events: the whole boot, in order", all(w in it for w in want), steps)
+    acks = [e for e in evs if e["type"] == "dhcp" and e["message"].startswith("ACK")]
+    check("events: DHCP ACKs name the boot file iPXE got", [e.get("fields", {}).get("bootFile") for e in acks][:1] == ["boot.ipxe"],
+          [e["message"] for e in acks])
+
 
 def suspended():
     log = log_since("suspended")
+    evs, _ = get_events("client1", f"after={after('suspended')}")
+    check("events: suspend recorded as spoofed by the test", any(e["type"] == "suspend" and e.get("fields", {}).get("spoofedBy") == SERVER for e in evs), evs[:2])
+    dhcp = [e for e in evs if e["type"] == "dhcp"]
+    check("events: suspended client got DHCP replies without a boot file", dhcp and all("bootFile" not in e.get("fields", {}) for e in dhcp),
+          [e["message"] for e in dhcp])
+    check("events: no transfers while suspended", not [e for e in evs if e["type"] in ("tftp", "http")])
     st, _, _ = req("POST", API_PORT, f"/api/self/unsuspend-boot?spoof={CLIENT_IP}", headers=AUTH)
     # The client only sends a REQUEST after it accepted netbootd's OFFER.
     check("suspended client still gets a DHCP offer", "Message Type: REQUEST" in log)
@@ -341,6 +447,8 @@ if __name__ == "__main__":
     phase = sys.argv[1]
     if phase == "mark":
         mark(sys.argv[2])
+    elif phase == "wait":
+        wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
         {"services": services, "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
     if failures:

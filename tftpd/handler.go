@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/serve"
 	"github.com/pin/tftp"
 )
@@ -51,6 +52,7 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 			Str("path", filename).
 			Str("client", raddr.IP.String()).
 			Msg("cannot serve request")
+		server.record(manifest.ID, filename, "", 0, err)
 		return clientError(err)
 	}
 
@@ -69,6 +71,7 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 				Str("path", filename).
 				Str("client", raddr.IP.String()).
 				Msg("upstream request failed")
+			server.record(manifest.ID, filename, file.Kind, 0, err)
 			return clientError(err)
 		}
 		defer resp.Body.Close()
@@ -91,6 +94,7 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 			Str("client", raddr.IP.String()).
 			Int64("sent", n).
 			Msg("transfer failed")
+		server.record(manifest.ID, filename, file.Kind, n, err)
 		return err
 	}
 
@@ -100,6 +104,7 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 		Str("kind", string(file.Kind)).
 		Int64("sent", n).
 		Msg("transfer finished")
+	server.record(manifest.ID, filename, file.Kind, n, nil)
 	return nil
 }
 
@@ -114,6 +119,17 @@ func clientError(err error) error {
 	default:
 		return errors.New("server error")
 	}
+}
+
+func (server *Server) record(manifestID, filename string, kind serve.Kind, sent int64, err error) {
+	fields := map[string]string{"path": filename, "sent": strconv.FormatInt(sent, 10)}
+	if kind != "" {
+		fields["kind"] = string(kind)
+	}
+	if err != nil {
+		fields["error"] = err.Error()
+	}
+	server.Events.Add(events.Event{Manifest: manifestID, Type: events.TypeTFTP, Message: filename, Fields: fields})
 }
 
 // fetch GETs a proxy mount's upstream URL on behalf of a TFTP client.

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/DSpeichert/netbootd/config"
+	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/pin/tftp"
 	"github.com/rs/zerolog"
@@ -19,6 +20,8 @@ type Server struct {
 	store    store.Store
 	rootPath string
 	hints    config.ServerHints
+	// Events, if set, records every transfer to a known machine.
+	Events *events.Journal
 }
 
 func NewServer(store store.Store, rootPath string, hints config.ServerHints) (server *Server, err error) {

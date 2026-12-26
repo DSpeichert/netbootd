@@ -8,6 +8,7 @@ import (
 	"github.com/DSpeichert/netbootd/api"
 	"github.com/DSpeichert/netbootd/config"
 	"github.com/DSpeichert/netbootd/dhcpd"
+	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/httpd"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/DSpeichert/netbootd/syslogd"
@@ -107,6 +108,10 @@ var serverCmd = &cobra.Command{
 			}
 		}
 
+		// What each manifest's machine did, served by the API's events and logs endpoints.
+		journal := events.New(viper.GetInt("events.limit"))
+		journal.Exists = func(id string) bool { return st.Find(id) != nil }
+
 		hints := config.ServerHints{
 			HttpPort:   viper.GetInt("http.port"),
 			ApiPort:    viper.GetInt("api.port"),
@@ -118,6 +123,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to create DHCP server")
 		}
+		dhcpServer.Events = journal
 		go dhcpServer.Serve()
 
 		var addressIP net.IP
@@ -142,6 +148,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to bind TFTP server")
 		}
+		tftpServer.Events = journal
 		go tftpServer.Serve(connTftp)
 
 		// HTTP service
@@ -156,6 +163,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to bind HTTP API server")
 		}
+		httpServer.Events = journal
 		go httpServer.Serve(connHttp)
 		log.Info().Interface("addr", connHttp.Addr()).Msg("HTTP listening")
 
@@ -173,6 +181,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to bind TCP Syslog server")
 		}
+		syslogServer.Events = journal
 		go syslogServer.Serve()
 		log.Info().Interface("syslog", syslogAddr).Msg("Syslog listening...")
 
@@ -181,6 +190,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to create HTTP API server")
 		}
+		apiServer.Events = journal
 		connApi, err := net.ListenTCP("tcp", &net.TCPAddr{
 			IP:   addressIP,
 			Port: viper.GetInt("api.port"), // HTTP

@@ -50,6 +50,34 @@ downloading (typically) kernel and initrd over HTTP instead of TFTP.
 ## Syslog
 
 netbootd includes a syslog server to allow collecting and displaying a machine's logs during installation.
+Messages from the address of a manifest are kept with that manifest's events and can be read over the API
+(`GET /api/manifests/{id}/logs`).
+
+## Events
+
+netbootd keeps, per manifest, what the machine did: DHCP replies sent to it (`dhcp`), TFTP and HTTP requests
+(`tftp`, `http`, with path, bytes sent, mount kind, an error if it failed and, for HTTP, the status), syslog messages
+(`syslog`), suspend and unsuspend calls (`suspend`, `unsuspend`), and statuses the machine reports itself (`report`,
+see `/api/self/report`). Every event has a sequence number (`seq`) that increases across all manifests.
+
+Events are attributed by source address (MAC for DHCP, IP otherwise), like the rest of netbootd: anything that can
+send from a machine's address can add events for it. HTTP requests made for a machine with `?spoof=` are not recorded;
+spoofed suspend, unsuspend and report calls are, with a `spoofedBy` field. Messages and field values are stored as
+UTF-8 (invalid bytes become U+FFFD) and cut to 2048 bytes.
+
+Events live in memory only, are lost on restart (sequence numbers then start over; an `after` greater than any
+current `seq` returns from the oldest event kept) and are dropped with their manifest. Per manifest, the newest 1000 syslog messages
+and, separately, the newest 1000 other events are kept, so a chatty installer cannot push the DHCP, transfer and report
+events out; set `events.limit` in the config file to change the 1000.
+
+The events API can long-poll, so a provisioning script can wait for a machine to get to a given step:
+
+```sh
+API=http://netbootd:8081/api/manifests/host1
+after=$(curl -s -o /dev/null -D - "$API/events?after=now" | awk 'tolower($1)=="x-netbootd-next-after:" {print $2}' | tr -d '\r')
+# ... power the machine on; its installer ends with: curl "$ApiBaseUrl/api/self/report?status=installed"
+curl "$API/events?after=$after&type=report&message=installed&wait=10m"
+```
 
 ## Manifests
 
@@ -149,7 +177,8 @@ mounts:
 
 ## HTTP API
 
-In this preview/development version, this HTTP API does not support authentication.
+When `api.authorization` is set, every endpoint except `/api/self/*` requires an `Authorization` header with exactly
+that value.
 
 <details>
 <summary>GET /api/manifests</summary>
@@ -186,7 +215,32 @@ Returns:
 <summary>DELETE /api/manifests/{id}</summary>
 Ensures that manifest with provided ID does not exist.
 
-Always returns 204, even if manifest already did not exist.
+Always returns 204, even if manifest already did not exist. The manifest's events are dropped too.
+</details>
+
+<details>
+<summary>GET /api/manifests/{id}/events</summary>
+Returns the manifest's events, oldest first, as a list with `seq`, `time`, `manifest`, `type`, `message` and
+`fields`. YAML by default; JSON with `Accept: application/json`. 404 if there is no such manifest.
+
+Query parameters, all optional:
+
+* `after` — only events with a greater `seq`; `now` for only events that happen after the request.
+* `type` — only these types, comma-separated or repeated (e.g. `type=dhcp,tftp`).
+* `message` — only events with exactly this message (e.g. `type=http&message=/boot.ipxe`).
+* `limit` — at most this many events (the oldest that match).
+* `wait` — if nothing matches yet, wait up to this long (`30s`, `5m` or a number of seconds; at most 10 minutes)
+  for something to, then return it; or an empty list on timeout.
+
+The `X-Netbootd-Next-After` response header holds the value to pass as `after` next time to get only newer events
+for the same query.
+</details>
+
+<details>
+<summary>GET /api/manifests/{id}/logs</summary>
+The manifest's syslog messages, one per line as `<time> <hostname> <app>: <message>` (`text/plain`), or as events
+with `Accept: application/json`. Accepts `after`, `limit` and `wait` like `/events`, so it can be followed:
+pass back `X-Netbootd-Next-After` with `wait` set.
 </details>
 
 <details>
@@ -211,6 +265,15 @@ with `?spoof=1.2.3.4` query parameter; when `api.authorization` is set, spoofing
 Returns a manifest matching requester's IP Address.
 
 Supports `Accept` header (if provided) that allows selecting a json output (`Accept: application/json`).
+
+This operation looks for a manifest matching the IP address of the requester. It is possible to spoof it
+with `?spoof=1.2.3.4` query parameter; when `api.authorization` is set, spoofing requires the `Authorization` header.
+</details>
+
+<details>
+<summary>GET|POST /api/self/report?status=...</summary>
+Records a `report` event with the given status (1 to 1024 bytes) for the requester's manifest, e.g. from the
+end of an installer, so that `/api/manifests/{id}/events` callers can wait for it.
 
 This operation looks for a manifest matching the IP address of the requester. It is possible to spoof it
 with `?spoof=1.2.3.4` query parameter; when `api.authorization` is set, spoofing requires the `Authorization` header.
@@ -280,5 +343,5 @@ manifests are mutable via the API afterwards.
 * [x] API TLS & Authentication
 * [x] Manifest persistence (API-configured manifests can persist to disk or sqlite)
 * [x] Pluggable store backends (memory, disk, sqlite; e.g. Redis/Etcd can follow)
-* [ ] Notifications (e.g. long-polling wait to return when a given host actually booted)
-* [ ] Per-manifest logs available over API
+* [x] Notifications (long-polling events API; machines can report their own status)
+* [x] Per-manifest logs available over API

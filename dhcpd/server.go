@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
 	"github.com/rs/zerolog"
@@ -23,6 +24,8 @@ type Server struct {
 	serverIP net.IP
 	logger   zerolog.Logger
 	store    store.Store
+	// Events, if set, records every reply sent to a known machine.
+	Events *events.Journal
 }
 
 func NewServer(addr, ifname string, store store.Store) (server *Server, err error) {
