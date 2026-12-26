@@ -195,7 +195,7 @@ Allows a provisioned host to ask not to be booted again.
 This does not block DHCP, TFTP or HTTP requests, it only removes NBP information from DHCP responses.
 
 This operation looks for a manifest matching the IP address of the requester. It is possible to spoof it
-with `?spoof=1.2.3.4` query parameter.
+with `?spoof=1.2.3.4` query parameter; when `api.authorization` is set, spoofing requires the `Authorization` header.
 </details>
 
 <details>
@@ -203,7 +203,7 @@ with `?spoof=1.2.3.4` query parameter.
 Re-enables booting for a provisioned host.
 
 This operation looks for a manifest matching the IP address of the requester. It is possible to spoof it
-with `?spoof=1.2.3.4` query parameter.
+with `?spoof=1.2.3.4` query parameter; when `api.authorization` is set, spoofing requires the `Authorization` header.
 </details>
 
 <details>
@@ -213,7 +213,7 @@ Returns a manifest matching requester's IP Address.
 Supports `Accept` header (if provided) that allows selecting a json output (`Accept: application/json`).
 
 This operation looks for a manifest matching the IP address of the requester. It is possible to spoof it
-with `?spoof=1.2.3.4` query parameter.
+with `?spoof=1.2.3.4` query parameter; when `api.authorization` is set, spoofing requires the `Authorization` header.
 </details>
 
 ## Usage
@@ -243,6 +243,10 @@ Global Flags:
 ```
 
 Run e.g. `./netbootd --trace server -m ./examples/`
+
+`--address` sets the IP that TFTP, HTTP, Syslog and the API bind to, and that DHCP announces as the server
+identifier. DHCP itself always listens on `0.0.0.0:67` (clients without an address broadcast), bound to the interface
+given with `--interface`, or else to the interface that owns `--address`.
 
 ## Manifest store
 

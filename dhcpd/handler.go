@@ -67,7 +67,10 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 	if ifIndex == 0 && oob != nil {
 		ifIndex = oob.IfIndex
 	}
-	localIp, err := getIpv4ForInterface(ifIndex)
+	localIp := server.serverIP
+	if localIp == nil {
+		localIp, err = getIpv4ForInterface(ifIndex)
+	}
 	if err != nil {
 		server.logger.Error().
 			Err(err).
@@ -160,10 +163,10 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 
 	// iPXE specific
 	if stringSlicesEqual(req.UserClass(), []string{"iPXE"}) {
-		resp.Options.Update(dhcpv4.Option{
-			Code:  dhcpv4.GenericOptionCode(176), // ipxe.no-pxedhcp
-			Value: dhcpv4.Uint16(1),              // should be uint8 according to iPXE docs
-		})
+		// netbootd is not a ProxyDHCP server: tell iPXE not to wait for one.
+		// Without this, iPXE holds the offer for its ProxyDHCP timeout
+		// (2s upstream, 11s in PXE-spec builds such as QEMU's) on every boot.
+		resp.Options.Update(ipxeEncapsulatedOptions(ipxeNoPxeDhcp, 1))
 	}
 
 response:

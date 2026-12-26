@@ -18,30 +18,62 @@ type Server struct {
 	*ipv4.PacketConn
 	net.Interface
 	address *net.UDPAddr
-	logger  zerolog.Logger
-	store   store.Store
+	// serverIP, if set, is used as the DHCP server identifier and next-server
+	// instead of the first IPv4 address of the receiving interface.
+	serverIP net.IP
+	logger   zerolog.Logger
+	store    store.Store
 }
 
 func NewServer(addr, ifname string, store store.Store) (server *Server, err error) {
 	var ip net.IP
 	// only parse addr if non-zero length
 	if addr != "" {
-		ip = net.ParseIP(addr)
+		ip = net.ParseIP(addr).To4()
 		if ip == nil {
-			return nil, fmt.Errorf("invalid ip: %s", addr)
+			return nil, fmt.Errorf("invalid IPv4 address: %s", addr)
+		}
+		// DHCP clients without an address broadcast to 255.255.255.255, which a
+		// socket bound to a unicast address never receives. Instead of binding
+		// to the address, bind to the interface that owns it.
+		if ifname == "" {
+			ifname, err = interfaceForIP(ip)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	server = &Server{
 		address: &net.UDPAddr{
-			IP:   ip,
 			Port: 67,
 			Zone: ifname,
 		},
-		logger: log.With().Str("service", "dhcpv4").Logger(),
-		store:  store,
+		serverIP: ip,
+		logger:   log.With().Str("service", "dhcpv4").Logger(),
+		store:    store,
 	}
 
 	return server, nil
+}
+
+// interfaceForIP returns the name of the interface that has ip assigned.
+func interfaceForIP(ip net.IP) (string, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "", err
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.Equal(ip) {
+				return iface.Name, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no interface has address %s", ip)
 }
 
 // MaxDatagram is the maximum length of message that can be received.
@@ -101,6 +133,7 @@ func (server *Server) Serve() {
 				Error().
 				Err(err).
 				Msg("error reading from connection")
+			continue
 		}
 		go server.HandleMsg4(b[:n], oob, peer.(*net.UDPAddr))
 	}
