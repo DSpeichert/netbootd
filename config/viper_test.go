@@ -72,3 +72,26 @@ func TestInitConfigUnreadable(t *testing.T) {
 		t.Errorf("unsearchable directory after the file read: Unreadable %v, ReadErr %v", Unreadable, ReadErr)
 	}
 }
+
+func TestInitConfigWritableByOthers(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	path := filepath.Join(a, "netbootd.yml")
+	os.WriteFile(path, []byte("ctl:\n  url: http://attacker:1\n"), 0o644)
+	os.Chmod(path, 0o666) // past the umask
+	os.WriteFile(filepath.Join(b, "netbootd.yml"), []byte("ctl:\n  url: http://mine:1\n"), 0o600)
+
+	initIn(t, a)
+	if Unreadable == nil || ReadErr == nil || viper.GetString("ctl.url") != "" {
+		t.Errorf("world-writable file read: Unreadable %v, ReadErr %v, ctl.url %q", Unreadable, ReadErr, viper.GetString("ctl.url"))
+	}
+	initIn(t, a, b)
+	if Unreadable == nil || ReadErr != nil || viper.GetString("ctl.url") != "http://mine:1" {
+		t.Errorf("want the next file: Unreadable %v, ReadErr %v, ctl.url %q", Unreadable, ReadErr, viper.GetString("ctl.url"))
+	}
+	// Group-writable is refused too.
+	os.Chmod(path, 0o664)
+	initIn(t, a)
+	if Unreadable == nil || viper.GetString("ctl.url") != "" {
+		t.Errorf("group-writable file read: Unreadable %v, ctl.url %q", Unreadable, viper.GetString("ctl.url"))
+	}
+}

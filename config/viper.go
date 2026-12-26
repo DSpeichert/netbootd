@@ -58,6 +58,12 @@ func InitConfig() {
 		case !fi.Mode().IsRegular():
 			continue
 		}
+		if err := checkOwner(path, fi); err != nil {
+			// Not read, and not skipped silently: the server stops on it
+			// as on one it may not read.
+			unreadable(err)
+			continue
+		}
 		viper.SetConfigFile(path)
 		err = viper.ReadInConfig()
 		switch {
@@ -111,8 +117,9 @@ var errNoConfig = errors.New("no netbootd.yml found in " + strings.Join(SearchPa
 var ReadErr error
 
 // Unreadable is the first error reading a netbootd.yml that is there but may
-// not be read (permission denied, on it or its directory), before the one
-// read, if any: the server stops on it, as its own file must not be skipped.
+// not be read (permission denied, on it or its directory), or is not used
+// because another user owns it or others may write it, before the one read,
+// if any: the server stops on it, as its own file must not be skipped.
 var Unreadable error
 
 // Read (or re-read) the config from external source
