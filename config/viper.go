@@ -100,15 +100,20 @@ func InitConfig() {
 var errNotOwned = errors.New("ignored")
 
 // IgnoredErr is, for a Strict client, the first netbootd.yml found and not
-// read because another user owns it or others may write it.
+// read for any reason but permission: another user owns it, others may write
+// it, it is not a regular file, or it was gone or replaced when opened.
 var IgnoredErr error
 
 // readChecked reads path into viper after checking, on the file it opened (so
 // that it cannot be swapped between the check and the read, through a
 // symlink, say), who owns it and who may write it.
 func readChecked(path string) error {
+	// Opened as found (relative, say): the working directory may not be
+	// reachable by its absolute path. That is only for the messages, which
+	// must say which directory.
+	shown := path
 	if abs, err := filepath.Abs(path); err == nil {
-		path = abs // the note must say which directory
+		shown = abs
 	}
 	// Non-blocking: a FIFO swapped in after the Stat would block the open.
 	f, err := openNoBlock(path)
@@ -118,17 +123,21 @@ func readChecked(path string) error {
 	case err != nil:
 		// Gone, or replaced (by a socket, a symlink loop) since the
 		// search's Stat: ignored like a non-regular file, not fatal.
-		return fmt.Errorf("%w: %s: %v", errNotOwned, path, err)
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return fmt.Errorf("%w: %s: %v", errNotOwned, shown, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %s: %v", errNotOwned, shown, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%w: %s: not a regular file", errNotOwned, path)
+		return fmt.Errorf("%w: %s: not a regular file", errNotOwned, shown)
 	}
-	if err := checkOwner(path, fi); err != nil {
+	if err := checkOwner(shown, fi); err != nil {
 		return fmt.Errorf("%w: %w", errNotOwned, err)
 	}
 	ext := strings.TrimPrefix(filepath.Ext(path), ".")
@@ -137,9 +146,9 @@ func readChecked(path string) error {
 	}
 	viper.SetConfigType(ext)
 	if err := viper.ReadConfig(f); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", shown, err)
 	}
-	viper.SetConfigFile(path)
+	viper.SetConfigFile(shown)
 	return nil
 }
 

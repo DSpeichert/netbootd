@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/spf13/viper"
 	"time"
 )
 
@@ -84,5 +86,25 @@ func TestReadCheckedSocket(t *testing.T) {
 	}
 	if err := readChecked(filepath.Join(t.TempDir(), "gone.yml")); !errors.Is(err, errNotOwned) {
 		t.Fatalf("missing file: %v, want it ignored", err)
+	}
+}
+
+// netbootd.yml in a working directory whose absolute path this user cannot
+// walk (a parent not searchable) is still read: it is opened as found.
+func TestReadCheckedUnreachableCwd(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root walks any directory")
+	}
+	a := filepath.Join(t.TempDir(), "a")
+	b := filepath.Join(a, "b")
+	os.MkdirAll(b, 0o755)
+	os.WriteFile(filepath.Join(b, "netbootd.yml"), []byte("ctl:\n  url: http://cwd:1\n"), 0o600)
+	t.Chdir(b)
+	os.Chmod(a, 0)
+	defer os.Chmod(a, 0o755)
+	viper.Reset()
+	defer viper.Reset()
+	if err := readChecked("netbootd.yml"); err != nil || viper.GetString("ctl.url") != "http://cwd:1" {
+		t.Fatalf("readChecked: %v, ctl.url %q", err, viper.GetString("ctl.url"))
 	}
 }

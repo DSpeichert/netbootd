@@ -50,11 +50,12 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 	server = &Server{
 		httpServer: &http.Server{
 			ReadHeaderTimeout: 10 * time.Second,
-			// Armed by net/http for every request, before it is parsed:
-			// the only deadline on the replies net/http writes itself (400,
-			// 431, ...) without calling the handler. The handler moves it on
-			// per write (statusRecorder), so it does not cut off long
-			// downloads.
+			// Armed by net/http for every request once it is read (or fails
+			// to parse), before any reply: the deadline on the replies
+			// net/http writes itself (400, 431, ...) without calling the
+			// handler, and on the handler's error responses. The handler
+			// moves it on per write (statusRecorder), so it does not cut
+			// off long downloads.
 			WriteTimeout:   writeTimeout,
 			ReadTimeout:    10 * time.Second,
 			MaxHeaderBytes: 1 << 20,
