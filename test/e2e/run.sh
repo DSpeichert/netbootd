@@ -14,8 +14,9 @@
 # set), iproute2, python3, curl; for the
 # boot also qemu-system-x86_64 with its iPXE option ROMs (Debian/Ubuntu:
 # qemu-system-x86 ipxe-qemu) and ideally /dev/kvm; for the UEFI HTTP boot also
-# OVMF (ovmf: /usr/share/OVMF/OVMF_CODE_4M.fd), without which that boot is
-# skipped (except with $CI set, where it fails). Downloads the Alpine netboot
+# OVMF (ovmf: /usr/share/OVMF/OVMF_CODE_4M.fd), also used for a boot through
+# a PXE ROM that is not iPXE (OVMF's UEFI PXE), without which those boots are
+# skipped (except with $CI set, where that fails). Downloads the Alpine netboot
 # kernel and initramfs once into $E2E_CACHE.
 set -euo pipefail
 
@@ -274,13 +275,23 @@ if [ "$BOOT" = 1 ]; then
 		boot uefi "$BOOT_TIMEOUT" "$WORK/uefi.serial" 'udhcpc: lease of' -machine q35 \
 			-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" -drive "if=pflash,format=raw,file=$WORK/ovmf-vars.fd" \
 			-fw_cfg name=opt/org.tianocore/IPv4PXESupport,string=n -fw_cfg name=opt/org.tianocore/IPv6PXESupport,string=n
-		NIC=""
 		checks uefi
+
+		# A PXE ROM that is not iPXE: OVMF's own UEFI PXE client (PXE over IPv4
+		# first; IPv6 PXE off), which gets ipxe.efi by TFTP.
+		log "booting client1 with OVMF's UEFI PXE: -> tftp ipxe.efi -> boot.ipxe -> Alpine (up to ${BOOT_TIMEOUT}s)"
+		checks mark pxe
+		cp "$OVMF_VARS" "$WORK/ovmf-vars.fd"
+		boot pxe "$BOOT_TIMEOUT" "$WORK/pxe.serial" 'udhcpc: lease of' -machine q35 \
+			-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" -drive "if=pflash,format=raw,file=$WORK/ovmf-vars.fd" \
+			-fw_cfg name=opt/org.tianocore/IPv6PXESupport,string=n
+		NIC=""
+		checks pxe
 	elif [ -n "${CI:-}" ]; then
-		echo "FAIL no OVMF ($OVMF_CODE): CI must run the UEFI HTTP boot" >&2
+		echo "FAIL no OVMF ($OVMF_CODE): CI must run the UEFI HTTP and PXE boots" >&2
 		FAILED=1
 	else
-		echo "warning: no OVMF ($OVMF_CODE), skipping the UEFI HTTP boot" >&2
+		echo "warning: no OVMF ($OVMF_CODE), skipping the UEFI HTTP and PXE boots" >&2
 	fi
 fi
 

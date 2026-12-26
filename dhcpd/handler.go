@@ -240,15 +240,7 @@ response:
 			// Firmware getting a boot file starts a network boot, and so does
 			// iPXE unless it was just chainloaded (see metrics.IPXEBoot);
 			// renewals and replies without a boot file do not.
-			boot := metrics.NoBoot
-			if resp.BootFileNameOption() != "" {
-				switch {
-				case stringSlicesEqual(req.UserClass(), []string{"iPXE"}):
-					boot = metrics.IPXEBoot
-				case strings.HasPrefix(req.ClassIdentifier(), "PXEClient") || strings.HasPrefix(req.ClassIdentifier(), "HTTPClient"):
-					boot = metrics.FirmwareBoot
-				}
-			}
+			boot := bootKind(req, resp)
 			server.Metrics.DHCPReply(manifest.ID, resp.MessageType().String(), boot)
 		}
 
@@ -266,7 +258,7 @@ func dhcpEvent(manifestID string, req, resp *dhcpv4.DHCPv4) events.Event {
 		"mac":         req.ClientHWAddr.String(),
 	}
 	msg := resp.MessageType().String() + " " + resp.YourIPAddr.String()
-	if bootFile := resp.BootFileNameOption(); bootFile != "" {
+	if bootFile := replyBootFile(resp); bootFile != "" {
 		fields["bootFile"] = bootFile
 		msg += " " + bootFile
 	}
@@ -423,12 +415,26 @@ func (server *Server) bootURL(localIP net.IP, file string) (string, bool) {
 	return (&url.URL{Scheme: "http", Host: host, Path: "/" + strings.TrimPrefix(file, "/")}).String(), true
 }
 
-// setBootFile puts the boot file for the client into resp (option 67), unless
-// the manifest is suspended or the client did not ask for one. UEFI HTTP boot
-// clients say so in their vendor class and must get it back, with a URL as
-// the boot file; they may not ask for option 67.
+// setBootFile puts the boot file for the client into resp, unless the
+// manifest is suspended: in option 67 if the client asked for it, and in the
+// BOOTP header's file field, as ISC dhcpd does, for clients that read it from
+// there and need not ask for option 67 (U-Boot, some PXE ROMs). The header is
+// filled for boot clients and for manifests without iPXE, not for an
+// installed OS's DHCP client, which would get the bundled iPXE's name.
+//
+// UEFI HTTP boot clients say so in their vendor class and must get it back,
+// with a URL as the boot file; they may not ask for option 67.
+//
+// netbootd sends no option 60 (PXEClient) and 43 to PXE ROMs: those make an
+// offer a PXE one, which OVMF's PXE client handles no faster, and after which
+// some ROMs look for a boot server.
 func (server *Server) setBootFile(req, resp *dhcpv4.DHCPv4, manifest *mfest.Manifest, localIp net.IP) {
-	if !(req.IsOptionRequested(dhcpv4.OptionBootfileName) || isHTTPBootClient(req)) || manifest.Suspended {
+	if manifest.Suspended {
+		return
+	}
+	asked := req.IsOptionRequested(dhcpv4.OptionBootfileName)
+	header := asked || isBootClient(req) || !manifest.Ipxe
+	if !asked && !header {
 		return
 	}
 	file := bootFile(req, manifest)
@@ -442,7 +448,46 @@ func (server *Server) setBootFile(req, resp *dhcpv4.DHCPv4, manifest *mfest.Mani
 			return
 		}
 		file = u
+		asked = true // it must get option 67
 		resp.Options.Update(dhcpv4.OptClassIdentifier(httpClientClass))
 	}
-	resp.Options.Update(dhcpv4.OptBootFileName(file))
+	if asked {
+		resp.Options.Update(dhcpv4.OptBootFileName(file))
+	}
+	if header && len(file) < 128 { // 128 bytes, NUL terminated
+		resp.BootFileName = file
+	}
+}
+
+// isBootClient reports whether the client is network boot firmware or iPXE:
+// a PXE or HTTP boot vendor class, or the iPXE user class.
+func isBootClient(req *dhcpv4.DHCPv4) bool {
+	vc := req.ClassIdentifier()
+	return strings.HasPrefix(vc, "PXEClient") || strings.HasPrefix(vc, httpClientClass) ||
+		stringSlicesEqual(req.UserClass(), []string{"iPXE"})
+}
+
+// replyBootFile is the boot file a reply gives: option 67, else the header's.
+func replyBootFile(resp *dhcpv4.DHCPv4) string {
+	if f := resp.BootFileNameOption(); f != "" {
+		return f
+	}
+	return resp.BootFileName
+}
+
+// bootKind tells what a reply means for the boot clock (see metrics.Boot):
+// a boot file for iPXE, or for boot firmware (PXE, UEFI HTTP boot, U-Boot by
+// vendor class); not for any other client, such as an installed OS.
+func bootKind(req, resp *dhcpv4.DHCPv4) metrics.Boot {
+	if replyBootFile(resp) == "" {
+		return metrics.NoBoot
+	}
+	vc := req.ClassIdentifier()
+	switch {
+	case stringSlicesEqual(req.UserClass(), []string{"iPXE"}):
+		return metrics.IPXEBoot
+	case strings.HasPrefix(vc, "PXEClient") || strings.HasPrefix(vc, httpClientClass) || strings.HasPrefix(vc, "U-Boot"):
+		return metrics.FirmwareBoot
+	}
+	return metrics.NoBoot
 }

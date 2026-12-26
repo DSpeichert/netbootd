@@ -51,7 +51,12 @@ downloading (typically) kernel and initrd over HTTP instead of TFTP.
 
 With `ipxe: true`, a client that is not iPXE gets the bundled iPXE build for its architecture (DHCP option 93):
 `undionly.kpxe` for BIOS, `ipxe_arm64.efi` for ARM64 UEFI, `ipxe.efi` for other UEFI clients. iPXE, recognized by its
-user class, and any client of a manifest with `ipxe: false`, gets `bootFilename`.
+user class, and any client of a manifest with `ipxe: false`, gets `bootFilename`. The boot file goes in option 67 when the client
+asks for it and, if it fits (127 bytes), in the BOOTP `file` field, which U-Boot and some PXE ROMs read instead and
+need not ask for: for PXE and UEFI HTTP boot firmware (by vendor class) and iPXE, and for any client of a manifest
+with `ipxe: false`, such as U-Boot booting `bootFilename` (not for an installed OS's DHCP client of an iPXE manifest). netbootd sends PXE
+ROMs a plain DHCP offer, without option 60 (`PXEClient`) and 43, as a DHCP server without ProxyDHCP should: those
+would make it a PXE offer, after which some ROMs look for a boot server.
 
 UEFI firmware doing **HTTP boot** (vendor class `HTTPClient...`) gets the boot file as a URL on netbootd's HTTP server,
 e.g. `http://10.0.0.1:8080/ipxe.efi`, and the `HTTPClient` vendor class back, as the UEFI specification requires;
@@ -267,7 +272,7 @@ when `api.authorization` is set; with `authorization: "Bearer <token>"` in netbo
 | `netbootd_http_responses_total` | `code` | HTTP responses (0: none was written) |
 | `netbootd_syslog_messages_total` | `attributed` (true, false) | Syslog messages, by whether a manifest has the sender's address |
 | `netbootd_reports_total` | | Statuses reported through `/api/self/report` |
-| `netbootd_boot_to_report_seconds` | | Histogram: time from the start of a network boot to the machine's next report. A boot starts with the last DHCP reply that gave the machine's PXE or UEFI HTTP boot firmware a boot file, or that gave iPXE one when no boot was being timed or the timed one started more than 2 minutes earlier (a machine whose boot ROM is iPXE); iPXE chainloaded by the firmware is the same boot. A report with no boot since the previous one is not observed |
+| `netbootd_boot_to_report_seconds` | | Histogram: time from the start of a network boot to the machine's next report. A boot starts with the last DHCP reply that gave the machine's PXE, UEFI HTTP boot or U-Boot firmware a boot file, or that gave iPXE one when no boot was being timed or the timed one started more than 2 minutes earlier (a machine whose boot ROM is iPXE); iPXE chainloaded by the firmware is the same boot. A report with no boot since the previous one is not observed |
 | `netbootd_manifests`, `netbootd_manifests_suspended`, `netbootd_profiles`, `netbootd_discovered_clients` | | Current counts (discovered clients: those `GET /api/discovered` lists) |
 
 Spoofed HTTP requests (`?spoof=`) are counted, though they are not recorded as events. The Go runtime and process
