@@ -301,3 +301,31 @@ func TestEarlyHintsAfterSlowUpstream(t *testing.T) {
 		t.Fatalf("got %d %q", resp.StatusCode, b)
 	}
 }
+
+// Pipelined requests for errors (no mount resolved, so no recorder), never
+// read: the server's writes block once the buffers fill, and the write
+// deadline must still drop the connection.
+func TestPipelinedErrorsNeverRead(t *testing.T) {
+	srv, _ := newTestServer(t, "http://127.0.0.1:1")
+	srv.writeTimeout = 300 * time.Millisecond
+	addr := serveReal(t, srv)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.(*net.TCPConn).SetReadBuffer(4096)
+	req := []byte("GET /nothing-here-at-all HTTP/1.1\r\nHost: x\r\n\r\n")
+	batch := make([]byte, 0, len(req)*1000)
+	for i := 0; i < 1000; i++ {
+		batch = append(batch, req...)
+	}
+	waitConns(t, srv, 1)
+	for i := 0; i < 400; i++ {
+		c.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+		if _, err := c.Write(batch); err != nil {
+			break // the server stopped reading, or dropped us
+		}
+	}
+	waitConns(t, srv, 0)
+}

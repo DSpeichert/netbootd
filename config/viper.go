@@ -117,11 +117,11 @@ func readChecked(path string) error {
 	if err != nil {
 		return err
 	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%w: %s: not a regular file", errNotOwned, path)
-	}
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs // the note must say which directory
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s: not a regular file", errNotOwned, path)
 	}
 	if err := checkOwner(path, fi); err != nil {
 		return fmt.Errorf("%w: %w", errNotOwned, err)
