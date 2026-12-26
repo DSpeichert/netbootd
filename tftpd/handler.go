@@ -1,6 +1,7 @@
 package tftpd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/serve"
@@ -25,6 +27,17 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 		Msg("new TFTP request")
 
 	manifest := store.Effective(server.store, server.store.FindByIP(raddr.IP))
+	if manifest != nil {
+		if !server.acquire(raddr.IP.String()) {
+			server.logger.Warn().
+				Str("path", filename).
+				Str("client", raddr.IP.String()).
+				Msg("too many transfers in progress")
+			server.record(manifest.ID, filename, "", 0, errBusy)
+			return errBusy
+		}
+		defer server.release(raddr.IP.String())
+	}
 	if manifest == nil {
 		server.logger.Info().
 			Str("path", filename).
@@ -65,7 +78,9 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 
 	var body io.Reader
 	if file.Kind == serve.KindProxy {
-		resp, err := server.fetch(file.ProxyURL.String(), filename, raddr)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		resp, err := server.fetch(ctx, file.ProxyURL.String(), filename, raddr)
 		if err != nil {
 			server.logger.Error().
 				Err(err).
@@ -81,7 +96,7 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 		if resp.ContentLength >= 0 {
 			rf.(tftp.OutgoingTransfer).SetSize(resp.ContentLength)
 		}
-		body = resp.Body
+		body = newIdleReader(resp.Body, server.proxyIdle, cancel)
 	} else {
 		defer file.Body.Close()
 		rf.(tftp.OutgoingTransfer).SetSize(file.Size)
@@ -110,6 +125,28 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 	return nil
 }
 
+var errBusy = errors.New("server busy")
+
+// idleReader cancels (the upstream request) when a Read has not returned for
+// timeout, so an upstream that stops sending mid-body cannot hold the
+// transfer open; a slow but steady one may take as long as it needs.
+type idleReader struct {
+	r     io.Reader
+	timer *time.Timer
+	d     time.Duration
+}
+
+func newIdleReader(r io.Reader, d time.Duration, cancel context.CancelFunc) *idleReader {
+	return &idleReader{r: r, d: d, timer: time.AfterFunc(d, cancel)}
+}
+
+func (r *idleReader) Read(p []byte) (int, error) {
+	r.timer.Reset(r.d)
+	n, err := r.r.Read(p)
+	r.timer.Reset(r.d)
+	return n, err
+}
+
 // clientError is what a TFTP client is told: the error details (host paths,
 // template errors) stay in the log.
 func clientError(err error) error {
@@ -118,6 +155,8 @@ func clientError(err error) error {
 		return errors.New("file not found")
 	case errors.Is(err, serve.ErrForbidden):
 		return errors.New("access violation")
+	case errors.Is(err, errBusy):
+		return errBusy
 	default:
 		return errors.New("server error")
 	}
@@ -136,8 +175,10 @@ func (server *Server) record(manifestID, filename string, kind serve.Kind, sent 
 }
 
 // fetch GETs a proxy mount's upstream URL on behalf of a TFTP client.
-func (server *Server) fetch(proxyURL, filename string, raddr net.UDPAddr) (*http.Response, error) {
-	req, err := http.NewRequest("GET", proxyURL, nil)
+// The request ends with ctx; the transport bounds connecting and waiting for
+// the response headers.
+func (server *Server) fetch(ctx context.Context, proxyURL, filename string, raddr net.UDPAddr) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", proxyURL, nil)
 	if err != nil {
 		return nil, err
 	}
