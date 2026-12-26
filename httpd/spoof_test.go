@@ -126,3 +126,28 @@ func TestSpoofTokenNotProxiedUpgrade(t *testing.T) {
 		t.Errorf("upstream got Authorization %q", a)
 	}
 }
+
+// The token is dropped from a proxied request even as a second Authorization
+// line, after the machine's own, which still goes.
+func TestTokenNotProxiedSecondLine(t *testing.T) {
+	got := make(chan []string, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Values("Authorization")
+	}))
+	defer up.Close()
+	srv, _ := newTestServer(t, up.URL+"/")
+	srv.SetAuthorization("Bearer s3cret")
+	r := httptest.NewRequest("GET", "/up/x", nil)
+	r.RemoteAddr = "10.0.0.5:1"
+	r.Header["Authorization"] = []string{"Basic bWU6bWU=", "Bearer s3cret"}
+	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey,
+		&net.TCPAddr{IP: net.ParseIP("10.0.0.1"), Port: 8080}))
+	w := httptest.NewRecorder()
+	Handler{server: srv}.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("proxy request: %d", w.Code)
+	}
+	if a := <-got; len(a) != 1 || a[0] != "Basic bWU6bWU=" {
+		t.Errorf("upstream got Authorization %q, want only the machine's own", a)
+	}
+}

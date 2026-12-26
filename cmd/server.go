@@ -258,7 +258,7 @@ var serverCmd = &cobra.Command{
 				log.Error().Err(err).Msg("Error initializing HTTP API listener!")
 			}()
 		}
-		if !viper.IsSet("api.authorization") {
+		if viper.GetString("api.authorization") == "" {
 			log.Warn().Interface("api", connApi.Addr()).Msg("API is running without authentication, and ?spoof= on boot HTTP is open: set Authorization in config!")
 		}
 

@@ -202,8 +202,16 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			direct := director
 			director = func(out *http.Request) {
 				direct(out)
-				if h.server.isToken(out.Header.Get("Authorization")) {
+				var keep []string
+				for _, v := range out.Header.Values("Authorization") {
+					if !h.server.isToken(v) {
+						keep = append(keep, v)
+					}
+				}
+				if keep == nil {
 					out.Header.Del("Authorization")
+				} else {
+					out.Header["Authorization"] = keep
 				}
 			}
 		}
