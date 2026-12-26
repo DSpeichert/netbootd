@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/manifest"
 	"github.com/DSpeichert/netbootd/store"
@@ -27,23 +28,29 @@ type AttachRequest struct {
 	IPv4 string `json:"ipv4" yaml:"ipv4"`
 }
 
+// discovered lists the discovered clients that still have no manifest,
+// forgetting the others: a manifest made another way (PUT, -m) does not
+// tell the registry.
+func (server *Server) discovered() []discovery.Client {
+	list := server.Discovered.List()
+	unknown := list[:0]
+	for _, c := range list {
+		if mac, err := net.ParseMAC(c.MAC); err == nil && server.store.FindByMAC(mac) != nil {
+			server.Discovered.Forget(c.MAC)
+			continue
+		}
+		unknown = append(unknown, c)
+	}
+	return unknown
+}
+
 func (server *Server) registerDiscovery(r *mux.Router, authorization string) {
 	// GET /api/discovered
 	r.HandleFunc("/api/discovered", func(w http.ResponseWriter, r *http.Request) {
 		if !authorized(w, r, authorization) {
 			return
 		}
-		// A manifest made another way (PUT, -m) does not tell the registry.
-		list := server.Discovered.List()
-		unknown := list[:0]
-		for _, c := range list {
-			if mac, err := net.ParseMAC(c.MAC); err == nil && server.store.FindByMAC(mac) != nil {
-				server.Discovered.Forget(c.MAC)
-				continue
-			}
-			unknown = append(unknown, c)
-		}
-		writeMarshalled(w, r, unknown)
+		writeMarshalled(w, r, server.discovered())
 	}).Methods("GET")
 
 	// DELETE /api/discovered/{mac}

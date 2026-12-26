@@ -14,6 +14,7 @@ import random
 import re
 import socket
 import struct
+import subprocess
 import sys
 import time
 
@@ -25,6 +26,7 @@ HTTP_PORT, API_PORT, SYSLOG_PORT = 8080, 8081, 514
 RELAY_TARGET = "10.99.0.2"  # an address of netbootd's that the relay sends to (run.sh adds it to br0)
 AUTH = {"Authorization": "Bearer e2e-secret"}
 WORK = os.environ["E2E_WORK"]
+NETBOOTD = os.environ.get("NETBOOTD_BIN", "")
 REPO = os.environ["E2E_REPO"]
 
 failures = []
@@ -187,6 +189,11 @@ def get_events(mid, query="", timeout=20):
 def get_manifest(mid):
     status, _, body = req("GET", API_PORT, f"/api/manifests/{mid}", headers={**AUTH, "Accept": "application/json"})
     return status, (json.loads(body) if status == 200 else None)
+
+
+def manifest_or_empty(mid):
+    st, m = get_manifest(mid)
+    return st, m or {}
 
 
 def services():
@@ -480,6 +487,143 @@ def discovered():
     check("remove the attached manifest", st == 204, st)
 
 
+def ctl_run(*args, env=None, timeout=30, cwd=WORK, split=False):
+    """Runs netbootd ctl; returns (exit code, stdout + stderr), or with split (exit code,
+    stdout, stderr). env replaces the API settings (default: netbootd's API address and
+    token through the environment)."""
+    e = {k: v for k, v in os.environ.items() if not k.startswith("NETBOOTD_")}
+    e.update({"NETBOOTD_API_URL": f"http://{SERVER}:{API_PORT}", "NETBOOTD_AUTHORIZATION": AUTH["Authorization"]} if env is None else env)
+    p = subprocess.run([NETBOOTD, "ctl", *args], capture_output=True, text=True, timeout=timeout, env=e, cwd=cwd)
+    if split:
+        return p.returncode, p.stdout, p.stderr
+    return p.returncode, p.stdout + p.stderr
+
+
+def ctl():
+    print("# netbootd ctl")
+    rc, out = ctl_run("status")
+    check("ctl status: version, counts, configuration", rc == 0 and "version:" in out and "manifests:" in out and "port: 8081" in out,
+          (rc, out[:300]))
+    check("ctl status leaves the API token out", "e2e-secret" not in out and "(set)" in out, out[:300])
+    rc, out = ctl_run("manifests", "list")
+    rows = {l.split()[0]: l for l in out.splitlines()[1:] if l.strip()}
+    check("ctl manifests list: a table of the manifests", rc == 0 and out.startswith("ID") and {"client1", "probe"} <= set(rows)
+          and "shared" in rows.get("probe", ""), (rc, out[:400]))
+    rc, out = ctl_run("manifests", "get", "probe", "--effective", "-o", "json")
+    try:
+        m = json.loads(out) if rc == 0 else {}
+    except ValueError:
+        m = {}
+    check("ctl manifests get --effective -o json: merged with its profile", "shared.txt" in json.dumps(m.get("Mounts")), (rc, out[:300]))
+    rc, out = ctl_run("profiles", "list")
+    check("ctl profiles list shows the pool", rc == 0 and "shared" in out and "10.99.0.200" in out, (rc, out[:300]))
+    rc, out = ctl_run("profiles", "next-ip", "shared")
+    check("ctl profiles next-ip", (rc, out.strip()) == (0, "10.99.0.200/24"), (rc, out))
+
+    path = os.path.join(WORK, "ctl-manifest.yml")
+    with open(path, "w") as f:
+        f.write("id: ctl-made\nhostname: ctl-made\nipv4: 10.99.0.77/24\nmac: [52:54:00:00:00:77]\n")
+    rc, out = ctl_run("manifests", "apply", "-f", path)
+    st, mm = manifest_or_empty("ctl-made")
+    check("ctl manifests apply -f: stored under the file's id", rc == 0 and st == 200 and mm.get("Hostname") == "ctl-made", (rc, out, st))
+    rc, out = ctl_run("manifests", "suspend", "ctl-made")
+    _, mm = manifest_or_empty("ctl-made")
+    rc2, out2 = ctl_run("manifests", "unsuspend", "ctl-made")
+    _, mm2 = manifest_or_empty("ctl-made")
+    check("ctl manifests suspend / unsuspend", (rc, rc2, mm.get("Suspended"), mm2.get("Suspended")) == (0, 0, True, False), (out, out2))
+    evs, _ = get_events("ctl-made")
+    check("suspend by ID recorded as events", [e["type"] for e in evs] == ["suspend", "unsuspend"], evs)
+    rc, out = ctl_run("manifests", "delete", "ctl-made")
+    st, _ = manifest_or_empty("ctl-made")
+    check("ctl manifests delete", (rc, st) == (0, 404), (rc, out, st))
+    rc, out, err = ctl_run("manifests", "get", "ctl-made", split=True)
+    check("ctl: an API error is reported once, on stderr, exit status not 0",
+          rc != 0 and out == "" and err.count("Not Found") == 1, (rc, out, err))
+    # Where no netbootd.yml is found, ctl says nothing but its output; a broken one found
+    # is an error. Only if none is found before the working directory in the search path.
+    earlier = [p for p in ("/etc/netbootd/netbootd.yml", os.path.expanduser("~/.config/netbootd/netbootd.yml")) if os.path.exists(p)]
+    if earlier:
+        print(f"SKIP ctl's config file search: {earlier[0]} exists and is read first")
+    else:
+        rc, out, err = ctl_run("status", cwd="/", split=True)
+        check("ctl without a netbootd.yml prints no log lines", rc == 0 and err == "" and "version:" in out, (rc, err[:300]))
+        broken = os.path.join(WORK, "broken-config")
+        os.makedirs(broken, exist_ok=True)
+        with open(os.path.join(broken, "netbootd.yml"), "w") as f:
+            f.write("api:\n  port: [\n")
+        rc, out, err = ctl_run("status", cwd=broken, split=True)
+        check("a netbootd.yml found but broken is an error, not ignored", rc != 0 and "error reading config file" in err
+              and "netbootd.yml" in err, (rc, out[:200], err[:300]))
+        # viper's own search took a file named just netbootd, such as the binary itself.
+        bindir = os.path.join(WORK, "bin-dir")
+        os.makedirs(bindir, exist_ok=True)
+        import shutil
+        shutil.copy(NETBOOTD, os.path.join(bindir, "netbootd"))
+        rc, out, err = ctl_run("status", cwd=bindir, split=True)
+        check("ctl run next to the netbootd binary does not read it as its config", rc == 0 and err == "" and "version:" in out,
+              (rc, err[:300]))
+    with open(path, "w") as f:
+        f.write("description: by ctl\n")
+    rc, out = ctl_run("profiles", "apply", "-f", path, "--id", "ctl-profile")
+    rc2, out2 = ctl_run("profiles", "delete", "ctl-profile")
+    check("ctl profiles apply --id: a file without an id", (rc, rc2) == (0, 0), (out, out2))
+    with open(path, "w") as f:
+        f.write("id: one\ndescription: by ctl\n")
+    rc, out = ctl_run("profiles", "apply", "-f", path, "--id", "two")
+    st, _, _ = req("GET", API_PORT, "/api/profiles/one", headers=AUTH)
+    check("ctl apply refuses an --id that differs from the file's", rc != 0 and "differs" in out and st == 404, (rc, out, st))
+    rc, out = ctl_run("status", env={"NETBOOTD_API_URL": f"http://{SERVER}:{API_PORT}", "NETBOOTD_AUTHORIZATION": "Bearer wrong"})
+    check("ctl with the wrong token is refused", rc != 0 and "Forbidden" in out, (rc, out))
+
+    # Discovered client, attached with ctl at an address given by hand.
+    mac, mac_str = bytes.fromhex("5254000000ab"), "52:54:00:00:00:ab"
+    dhcp_discover("PXEClient:Arch:00007:UNDI:003016", arch=7, mac=mac, hostname="ctl-node")
+    rc, out = ctl_run("discovered", "list")
+    check("ctl discovered list shows the client", rc == 0 and mac_str in out and "ctl-node" in out, (rc, out[:400]))
+    rc, out = ctl_run("discovered", "attach", mac_str, "--profile", "shared", "--ipv4", "10.99.0.210")
+    st, mm = manifest_or_empty("ctl-node")
+    check("ctl discovered attach --ipv4: the address given, the pool's prefix", rc == 0 and mm.get("IPv4") == "10.99.0.210/24"
+          and mm.get("Profile") == "shared", (rc, out, mm.get("IPv4")))
+    req("DELETE", API_PORT, "/api/manifests/ctl-node", headers=AUTH)
+    dhcp_discover("PXEClient:Arch:00007:UNDI:003016", arch=7, mac=bytes.fromhex("5254000000ac"))
+    rc, out = ctl_run("discovered", "forget", "52:54:00:00:00:ac")
+    rc2, out2 = ctl_run("discovered", "list")
+    check("ctl discovered forget", rc == 0 and "52:54:00:00:00:ac" not in out2, (rc, out, out2[:300]))
+
+    # Events and logs; --follow prints what comes after it started.
+    rc, out = ctl_run("events", "probe", "-t", "http", "-n", "2", "-o", "json")
+    try:
+        got = [json.loads(l)["seq"] for l in out.splitlines()]
+    except (ValueError, KeyError):
+        got = None
+    evs, _ = get_events("probe", "type=http")
+    check("ctl events -t http -n 2 -o json: the latest two, a JSON object per line",
+          rc == 0 and got == [e["seq"] for e in evs][-2:] and len(evs) > 2, (rc, out[:400], [e["seq"] for e in evs][-3:]))
+    e = {k: v for k, v in os.environ.items() if not k.startswith("NETBOOTD_")}
+    e.update({"NETBOOTD_API_URL": f"http://{SERVER}:{API_PORT}", "NETBOOTD_AUTHORIZATION": AUTH["Authorization"]})
+    f = subprocess.Popen([NETBOOTD, "ctl", "logs", "probe", "-f", "-n", "1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, env=e, cwd=WORK)
+    time.sleep(1)
+    tag = "CTL-%d" % random.randint(0, 1 << 30)
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind((PROBE, 0))
+    u.sendto(f"<13>Dec 25 12:00:00 probe e2e: {tag} \x1b]0;pwned\x07 \x1b[2J".encode(), (SERVER, SYSLOG_PORT))
+    u.close()
+    got, deadline = [], time.time() + 10
+    os.set_blocking(f.stdout.fileno(), False)
+    while time.time() < deadline and not any(tag in l for l in got):
+        line = f.stdout.readline()
+        if line:
+            got.append(line)
+        else:
+            time.sleep(0.1)
+    f.terminate()
+    f.wait(5)
+    mine = [l for l in got if tag in l]
+    check("ctl logs -f prints a syslog line as it comes", len(mine) == 1, got)
+    check("ctl drops terminal control characters from what machines sent", mine and "\x1b" not in mine[0] and "\x07" not in mine[0], mine)
+
+
 def metrics():
     print("# Metrics")
     st, hdr, body = req("GET", API_PORT, "/metrics", headers=AUTH)
@@ -524,6 +668,11 @@ def relay():
     check("relayed to the subnet broadcast: answered as the interface's first address, not the broadcast one",
           r is not None and r[2].get(54) == socket.inet_aton(SERVER) and r[2].get(66, b"").rstrip(b"\0") == SERVER.encode(),
           r and (r[2].get(54), r[2].get(66)))
+
+    # Without -a the API listens on every address: ctl finds it, and its token, from
+    # netbootd.yml alone.
+    rc, out = ctl_run("--config", os.path.join(WORK, "netbootd.yml"), "status", env={})
+    check("ctl with only netbootd.yml: the API on 127.0.0.1 and api.authorization", rc == 0 and "version:" in out, (rc, out[:300]))
 
 
 def persistence():
@@ -699,7 +848,7 @@ if __name__ == "__main__":
     elif phase == "wait":
         wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
-        {"services": lambda: (services(), profiles(), discovered(), metrics()), "persistence": persistence, "relay": relay, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi, "pxe": pxe}[phase]()
+        {"services": lambda: (services(), profiles(), discovered(), ctl(), metrics()), "persistence": persistence, "relay": relay, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi, "pxe": pxe}[phase]()
     if failures:
         print(f"{len(failures)} check(s) failed in phase {phase}")
         sys.exit(1)

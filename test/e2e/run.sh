@@ -208,7 +208,7 @@ stop_netbootd() {
 }
 
 checks() {
-	if ! nsx env E2E_WORK="$WORK" E2E_REPO="$REPO" python3 -I "$HERE/checks.py" "$@"; then
+	if ! nsx env E2E_WORK="$WORK" E2E_REPO="$REPO" NETBOOTD_BIN="$NETBOOTD_BIN" python3 -I "$HERE/checks.py" "$@"; then
 		FAILED=1
 	fi
 }

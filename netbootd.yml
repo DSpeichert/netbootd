@@ -1,6 +1,7 @@
 ---
 # This is a sample config file for netbootd in YAML format.
-# You can use any format supported by https://github.com/spf13/viper.
+# Found as netbootd.yml (or .yaml); with --config, any format supported by
+# https://github.com/spf13/viper, picked by the file's extension.
 # Place this file in /etc/netbootd/ or current working directory.
 
 # Set address to listen on (DHCP, TFTP & HTTP)
