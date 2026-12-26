@@ -1,0 +1,36 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+```sh
+go build -o netbootd .                 # build (pure Go; sqlite is modernc.org/sqlite, no cgo)
+go test ./...                          # all tests (api, manifest, store have tests)
+go test ./store -run TestStore_Contract -v   # single test
+go test -race ./store                  # store has concurrency tests; use -race when touching it
+go vet ./...
+./netbootd --trace server -m ./examples/     # run locally (DHCP/TFTP need root / CAP_NET_BIND_SERVICE)
+```
+
+No Makefile or lint config. Releases are built by GoReleaser on `v*` tags (`.goreleaser.yml`); version info is injected via ldflags into `cmd.version`/`cmd.commit`/`cmd.date`.
+
+## Architecture
+
+netbootd is a single binary that runs DHCP, TFTP, HTTP, Syslog and an HTTP management API concurrently. `cmd/server.go` wires everything: it builds a `store.Store`, optionally imports a manifest directory (`-m`), then starts each protocol server as a goroutine with the same store.
+
+**Manifests are the central concept** (`manifest/schema.go`). Each manifest describes one machine (MACs, static IPv4, DHCP options, `mounts`, `vars`). Every protocol server looks up the manifest per request:
+- `dhcpd` — by client MAC (`FindByMAC`); unknown MACs are ignored. It does no lease management — the IP comes from the manifest. iPXE chainloading: if `ipxe: true` and the client's user-class isn't `iPXE`, it hands out the embedded iPXE binary (`undionly.kpxe`/`ipxe.efi`/`ipxe_arm64.efi` by arch); once iPXE re-DHCPs it gets `bootFilename`. `Suspended` manifests get no boot info.
+- `tftpd` / `httpd` — by source IP (`FindByIP`; HTTP also accepts `?spoof=<ip>`). Both resolve the path with `Manifest.GetMount()` and serve one of three mount kinds: `content` (Go `text/template` + Sprig, rendered with `manifest.ContentContext`), `proxy` (reverse proxy to HTTP(S), optional `appendSuffix`), or `localDir` (files on disk, relative to `--root` if not absolute, validated against path traversal via `Mount.HostPath`/`ValidateHostPath`). With iPXE enabled, the embedded binaries in `static/` (go:embed) are served first. The TFTP and HTTP handlers implement the same logic separately — keep them in sync when changing mount behavior.
+- `syslogd` — collects logs from booting machines, attributed via the store.
+- `api` — gorilla/mux CRUD on manifests (`/api/manifests/{id}`) plus `/api/self/*` endpoints keyed by requester IP (no auth on self endpoints). Optional static `Authorization` header and TLS.
+
+**Store** (`store/`): the `Store` interface is the only dependency the servers have on manifest storage. Backends: `memory` (default, `RWMutex` indexes by ID/IP/MAC), `disk` (wraps a `memoryStore` and mirrors writes to one YAML file per ID; writes disk first so a failure leaves memory untouched), `sqlite`. Shared helpers in `store.go`: manifests are serialized as **YAML, not JSON** (custom types `IPWithNet`/`HardwareAddr` don't round-trip through JSON); `validateManifest` errors wrap `ErrInvalidManifest` so the API returns 400 vs 500; `manifestFilename` restricts IDs to `[A-Za-z0-9._-]`; `setSuspended` copies the manifest before mutating because Find returns shared pointers read without locks. New backends must pass `TestStore_Contract` (add them to `allBackends` in `store/store_test.go`).
+
+**Config** (`config/`): Viper + Cobra. Flags are bound to viper keys (e.g. `--http-port` → `http.port`, `--store-backend` → `store.backend`); config file `netbootd.yml` is read from `/etc/netbootd/` or CWD. `config.ServerHints` passes ports to template rendering (`ApiBaseUrl`, `SyslogHost`). Logging is zerolog (console/JSON/journald, auto-detected).
+
+**DHCP reply addressing** (`dhcpd/handler.go`, after the `response:` label): when unicasting to a client without an IP, it injects an ARP entry via `dhcpd/arp` (Linux ioctl; broadcast fallback elsewhere). `dhcpd/arp/ANALYSIS.md` concludes this is an optimization, not required for correctness. The DHCP handler is derived from coredhcp.
+
+## Docs
+
+The README documents the manifest format, HTTP API and CLI flags — update it when changing any of those. Example manifests live in `examples/`.
