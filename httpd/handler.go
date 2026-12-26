@@ -3,7 +3,6 @@ package httpd
 import (
 	"bufio"
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -88,8 +87,11 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	spoofed := false
 	spoofIPs, ok := r.URL.Query()["spoof"]
 	if ok && len(spoofIPs[0]) > 0 {
-		if a := h.server.authorization; a != "" &&
-			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(a)) != 1 {
+		if h.server.authorization != "" && !h.server.isToken(r.Header.Get("Authorization")) {
+			if ok, more := h.server.spoofRefusedLog.Allow(); ok {
+				h.server.logger.Warn().Str("client", raddr.String()).Int("more_refused", more).
+					Msg("spoofed request refused: wrong or no Authorization")
+			}
 			fail("Forbidden", http.StatusForbidden)
 			return
 		}
@@ -194,12 +196,15 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if file.Kind == serve.KindProxy {
 		// Resolve already validated the proxy URL, so the director cannot fail.
 		director, _ := file.Mount.ProxyDirector()
-		if spoofed && h.server.authorization != "" {
-			// The API token, checked above, is not the upstream's to see.
+		if h.server.authorization != "" {
+			// The API token (sent for ?spoof=, or by mistake) is not the
+			// upstream's to see; a machine's own credentials still go.
 			direct := director
 			director = func(out *http.Request) {
 				direct(out)
-				out.Header.Del("Authorization")
+				if h.server.isToken(out.Header.Get("Authorization")) {
+					out.Header.Del("Authorization")
+				}
 			}
 		}
 		ctx, cancel := context.WithCancel(r.Context())

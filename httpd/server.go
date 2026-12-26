@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"crypto/subtle"
 	"net"
 	"net/http"
 	"time"
@@ -31,7 +32,8 @@ type Server struct {
 	limits       limits
 	// authorization, if set, is the Authorization header a ?spoof= request
 	// must carry (the API's token).
-	authorization string
+	authorization   string
+	spoofRefusedLog ratelog.Limiter
 	// proxyTransport fetches proxy mounts; proxyIdle ends one whose
 	// upstream blocks a read this long.
 	proxyTransport http.RoundTripper
@@ -83,6 +85,7 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 	}
 
 	server.httpServer.Handler = Handler{server: server}
+	server.spoofRefusedLog.Interval = 10 * time.Second
 	refusedLog := &ratelog.Limiter{Interval: 10 * time.Second}
 	server.limits.refused = func(ip string) {
 		if ok, more := refusedLog.Allow(); ok {
@@ -121,4 +124,10 @@ func (server *Server) SetLimits(total, perIP int) {
 func (server *Server) setWriteTimeout(d time.Duration) {
 	server.writeTimeout = d
 	server.httpServer.WriteTimeout = d
+}
+
+// isToken reports, in constant time but for the length, whether header is the
+// API token.
+func (server *Server) isToken(header string) bool {
+	return subtle.ConstantTimeCompare([]byte(header), []byte(server.authorization)) == 1
 }

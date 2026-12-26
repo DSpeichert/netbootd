@@ -142,8 +142,9 @@ at `/something` path.
 Note that this is not a security feature, and you should not host any sensitive content. MAC and IPs can be easily
 spoofed. In fact, netbootd includes a convenience feature to spoof source IP for troubleshooting purposes.
 Append `?spoof=<ip-address>` to HTTP request to see the response for a particular host; when `api.authorization` is set,
-the request must carry that `Authorization` header too (it is not passed on to proxy upstreams). There is no TFTP
-counterpart of this feature.
+the request must carry that `Authorization` header too (it is not passed on to proxy upstreams). Boot HTTP has no TLS,
+so that header crosses the network in the clear: send spoofed requests from the netbootd host itself or over a network
+you trust, never from the segment the booting machines are on. There is no TFTP counterpart of this feature.
 
 Example manifests are included in the `examples/` directory.
 
@@ -316,7 +317,7 @@ metrics (`go_*`, `process_*`) are included.
 ## HTTP API
 
 When `api.authorization` is set, every endpoint except `/api/self/*` requires an `Authorization` header with exactly
-that value.
+that value. So do `?spoof=` requests, to `/api/self/*` and to the boot HTTP server.
 
 <details>
 <summary>GET /api/manifests</summary>

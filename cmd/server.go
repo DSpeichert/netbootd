@@ -259,7 +259,7 @@ var serverCmd = &cobra.Command{
 			}()
 		}
 		if !viper.IsSet("api.authorization") {
-			log.Warn().Interface("api", connApi.Addr()).Msg("API is running without authentication, set Authorization in config!")
+			log.Warn().Interface("api", connApi.Addr()).Msg("API is running without authentication, and ?spoof= on boot HTTP is open: set Authorization in config!")
 		}
 
 		// notify systemd
