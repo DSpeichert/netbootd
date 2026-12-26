@@ -86,7 +86,7 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 		var b []byte
 		var err error
 		if strings.Contains(r.Header.Get("Accept"), "application/json") {
-			w.Header().Set("Content-Type", "applications/json")
+			w.Header().Set("Content-Type", "application/json")
 			b, err = json.Marshal(m)
 		} else {
 			w.Header().Set("Content-Type", "text/yaml")
@@ -110,7 +110,7 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 		var b []byte
 		var err error
 		if strings.Contains(r.Header.Get("Accept"), "application/json") {
-			w.Header().Set("Content-Type", "applications/json")
+			w.Header().Set("Content-Type", "application/json")
 			b, err = json.Marshal(store.GetAll())
 		} else {
 			w.Header().Set("Content-Type", "text/yaml")
@@ -265,7 +265,7 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 		var b []byte
 		var err error
 		if strings.Contains(r.Header.Get("Accept"), "application/json") {
-			w.Header().Set("Content-Type", "applications/json")
+			w.Header().Set("Content-Type", "application/json")
 			b, err = json.Marshal(m)
 		} else {
 			w.Header().Set("Content-Type", "text/yaml")
