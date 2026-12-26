@@ -103,7 +103,7 @@ port 67 only from the local segment and your relays.
 netbootd includes a syslog server to allow collecting and displaying a machine's logs during installation.
 Messages from the address of a manifest are kept with that manifest's events and can be read over the API
 (`GET /api/manifests/{id}/logs`). It takes RFC 3164 and RFC 5424 messages over UDP and TCP (one per line, or with
-RFC 6587 octet counting, up to 64 KiB). TCP connections are closed after an hour without a message, and limited to
+RFC 6587 octet counting, up to 64 KiB). TCP connections are closed after an hour without data, and limited to
 256 at a time, 8 per client address (`syslog.maxConns`, `syslog.maxConnsPerIP`).
 
 ## Events

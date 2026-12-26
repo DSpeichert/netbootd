@@ -26,3 +26,7 @@ func checkOwner(path string, fi fs.FileInfo) error {
 	}
 	return nil
 }
+
+func openNoBlock(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}

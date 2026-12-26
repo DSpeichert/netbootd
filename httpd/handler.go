@@ -52,11 +52,6 @@ func parseLocalIP(r *http.Request) (net.IP, error) {
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Bounds the error responses written before a mount is resolved (the
-	// recorder below moves the deadline on for everything after).
-	if d := h.server.writeTimeout; d > 0 {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
-	}
 	// fail answers a request that no mount is resolved for.
 	fail := func(msg string, status int) {
 		http.Error(w, msg, status)

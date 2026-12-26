@@ -3,8 +3,10 @@
 package config
 
 import (
+	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -46,5 +48,24 @@ func TestCheckOwner(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("uid %d gid %d mode %04o: err %v, want ok=%v", tc.uid, tc.gid, tc.mode, err, tc.ok)
 		}
+	}
+}
+
+// A FIFO swapped in for netbootd.yml after the search's Stat neither blocks
+// readChecked nor stops the client: it is ignored like a foreign file.
+func TestReadCheckedFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "netbootd.yml")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- readChecked(path) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errNotOwned) {
+			t.Fatalf("FIFO: %v, want it ignored", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("readChecked blocked on a FIFO")
 	}
 }

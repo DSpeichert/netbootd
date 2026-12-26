@@ -51,7 +51,7 @@ a token in it is never sent to an API named by --api-url or $NETBOOTD_API_URL.`,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// An API error is not a usage error: print it alone.
 		cmd.SilenceUsage = true
-		noteUnreadable()
+		noteConfig()
 		switch ctlOutput {
 		case "", "table", "yaml", "json":
 			return nil
@@ -212,12 +212,12 @@ func init() {
 	})
 }
 
-// noteUnreadable says on stderr why a netbootd.yml found was not read: one
+// noteConfig says on stderr why a netbootd.yml found was not read: one
 // ignored for who owns or may write it (the user may well have meant it to
 // be read), and which one is read instead; or, when none is read, one this
 // user may not read (such as the server's). A file of the server's skipped
 // for another one is not mentioned.
-func noteUnreadable() {
+func noteConfig() {
 	writeNote(os.Stderr, config.IgnoredErr, config.Unreadable, config.ReadErr, viper.ConfigFileUsed())
 }
 

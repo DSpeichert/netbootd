@@ -18,7 +18,7 @@ The API and its Authorization header are found as for "netbootd ctl".`,
 	Args: cobra.NoArgs,
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
 		cmd.SilenceUsage = true
-		noteUnreadable()
+		noteConfig()
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c, err := ctlClient()
