@@ -66,6 +66,20 @@ TFTP unless that is an `http://` URL. The HTTP server answers `HEAD` as well as 
 image size first. Under UEFI, an EFI-stub Linux kernel
 booted by the bundled iPXE needs `initrd=<name>` on its command line (the name of the `initrd` iPXE loaded) to use it.
 
+### DHCP relays
+
+netbootd answers requests a DHCP relay forwards (giaddr set) to the relay: on port 67, or, if the relay includes the
+Relay Source Port sub-option in option 82 ([RFC 8357](https://www.rfc-editor.org/rfc/rfc8357)), on the UDP port it sent
+from. Option 82 is copied into the reply. Without `--address`, netbootd answers relayed clients as the address the relay
+sent to (server identifier, next server, HTTP boot URL), which is the one they can reach, if it is one of the host's
+addresses (on any interface, such as a service address on a loopback or dummy interface; not a broadcast one, which
+gets the first address of the interface the request came in on); with it, as `--address`. Replies to a relay are sent
+from the address it sent to.
+
+Anyone who can send to netbootd's port 67 can set giaddr, and with the sub-option the port, that a reply to a known MAC
+goes to (one reply per request, of about its size: a few hundred bytes). Where untrusted networks can reach it, allow
+port 67 only from the local segment and your relays.
+
 ## Syslog
 
 netbootd includes a syslog server to allow collecting and displaying a machine's logs during installation.

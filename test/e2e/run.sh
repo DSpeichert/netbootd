@@ -130,6 +130,15 @@ ip -n "$NS" link add br0 type bridge
 ip -n "$NS" addr add 10.99.0.1/24 dev br0
 # Second address on the bridge: source address of the "probe" manifest's requests.
 ip -n "$NS" addr add 10.99.0.50/24 dev br0
+# Third: the address checks.py's DHCP relay sends to; netbootd, run with
+# -a 10.99.0.1, must still answer relayed clients as 10.99.0.1, and without
+# -a as 10.99.0.2.
+ip -n "$NS" addr add 10.99.0.2/24 dev br0
+# A service address on another interface, as routers have on a loopback or
+# dummy one: a relay sending there gets it too (without -a and -i).
+ip -n "$NS" link add svc0 type dummy
+ip -n "$NS" addr add 10.98.0.1/32 dev svc0
+ip -n "$NS" link set svc0 up
 ip -n "$NS" tuntap add dev tap0 mode tap
 ip -n "$NS" link set tap0 master br0
 ip -n "$NS" link set tap0 up
@@ -171,9 +180,12 @@ wait_listening 9000 "$UP_PID" "upstream HTTP server"
 
 # Background jobs run "ip netns exec" directly (never through a shell function),
 # so that $! is the PID of the program itself: ip execs it in the namespace.
+# NB_ADDR and NB_IF are the -a and -i options (none if empty).
+NB_ADDR=(-a 10.99.0.1)
+NB_IF=(-i br0)
 start_netbootd() {
 	ip netns exec "$NS" "$NETBOOTD_BIN" --config "$WORK/netbootd.yml" --trace --no-color --disable-journal-logger \
-		server -i br0 -a 10.99.0.1 --root "$WORK" --store-backend sqlite --sqlite-path "$WORK/manifests.sqlite3" \
+		server "${NB_IF[@]}" "${NB_ADDR[@]}" --root "$WORK" --store-backend sqlite --sqlite-path "$WORK/manifests.sqlite3" \
 		"$@" >>"$WORK/netbootd.log" 2>&1 &
 	NB_PID=$!
 	# netbootd binds the API port last, after DHCP, TFTP, HTTP and syslog.
@@ -209,6 +221,17 @@ log "restarting netbootd without -m (store must keep the manifests)"
 stop_netbootd
 start_netbootd
 checks persistence
+
+# Without -i too: the checks' relayed requests to the svc0 address are
+# delivered locally, not through br0, which a socket bound to br0 would miss.
+log "restarting netbootd without -a and -i (relayed clients get the address the relay sent to)"
+stop_netbootd
+NB_ADDR=() NB_IF=()
+start_netbootd
+checks relay
+stop_netbootd
+NB_ADDR=(-a 10.99.0.1) NB_IF=(-i br0)
+start_netbootd
 
 if [ "$BOOT" = 1 ]; then
 	ACCEL=(-accel tcg)

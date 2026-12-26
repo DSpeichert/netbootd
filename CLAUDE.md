@@ -41,7 +41,7 @@ netbootd is a single binary that runs DHCP, TFTP, HTTP, Syslog and an HTTP manag
 
 **Config** (`config/`): Viper + Cobra. Flags are bound to viper keys (e.g. `--http-port` → `http.port`, `--store-backend` → `store.backend`); config file `netbootd.yml` is read from `/etc/netbootd/` or CWD. `config.ServerHints` passes ports to template rendering (`ApiBaseUrl`, `SyslogHost`). Logging is zerolog (console/JSON/journald, auto-detected).
 
-**DHCP reply addressing** (`dhcpd/handler.go`, after the `response:` label): when unicasting to a client without an IP, it injects an ARP entry via `dhcpd/arp` (Linux ioctl; broadcast fallback elsewhere). `dhcpd/arp/ANALYSIS.md` concludes this is an optimization, not required for correctness. The DHCP handler is derived from coredhcp.
+**DHCP reply addressing** (`dhcpd/handler.go`, after the `response:` label): relayed requests go back to giaddr (`relayPeer`, RFC 8357 source port), answered as the address the relay sent to unless `--address` is set (`relayedTo`). When unicasting to a client without an IP, it injects an ARP entry via `dhcpd/arp` (Linux ioctl; broadcast fallback elsewhere). `dhcpd/arp/ANALYSIS.md` concludes this is an optimization, not required for correctness. The DHCP handler is derived from coredhcp.
 
 ## Docs
 

@@ -77,7 +77,12 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 	if ifIndex == 0 && oob != nil {
 		ifIndex = oob.IfIndex
 	}
+	// A relayed request: the address of ours the relay sent it to, if any.
+	relayDst := relayedTo(req, oob)
 	localIp := server.serverIP
+	if localIp == nil {
+		localIp = relayDst
+	}
 	if localIp == nil {
 		localIp, err = getIpv4ForInterface(ifIndex)
 	}
@@ -170,10 +175,10 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 response:
 	// continue main handler
 	if resp != nil {
+		src := peer
 		var peer *net.UDPAddr
 		if !req.GatewayIPAddr.IsUnspecified() {
-			// TODO: make RFC8357 compliant
-			peer = &net.UDPAddr{IP: req.GatewayIPAddr, Port: dhcpv4.ServerPort}
+			peer = relayPeer(req, src)
 		} else if resp.MessageType() == dhcpv4.MessageTypeNak {
 			peer = &net.UDPAddr{IP: net.IPv4bcast, Port: dhcpv4.ClientPort}
 		} else if !req.ClientIPAddr.IsUnspecified() {
@@ -223,6 +228,14 @@ response:
 					Str("peer", peer.String()).
 					Msg("did not receive interface information")
 			}
+		}
+		if relayDst != nil {
+			// Reply from the address the relay sent to: a relay on its own
+			// port (RFC 8357) may only accept replies from there.
+			if woob == nil {
+				woob = &ipv4.ControlMessage{}
+			}
+			woob.Src = relayDst
 		}
 
 		server.logger.Debug().
@@ -490,4 +503,62 @@ func bootKind(req, resp *dhcpv4.DHCPv4) metrics.Boot {
 		return metrics.FirmwareBoot
 	}
 	return metrics.NoBoot
+}
+
+// relayPeer is where a reply to a request relayed through giaddr goes: the
+// relay's server port (67), or, if the relay included the Relay Source Port
+// sub-option of option 82 (RFC 8357), the UDP port it sent the request from.
+// The reply carries option 82 back (NewReplyFromRequest copies it), as RFC
+// 3046 requires.
+func relayPeer(req *dhcpv4.DHCPv4, src net.Addr) *net.UDPAddr {
+	peer := &net.UDPAddr{IP: req.GatewayIPAddr, Port: dhcpv4.ServerPort}
+	if rai := req.RelayAgentInfo(); rai != nil && rai.Has(dhcpv4.RelaySourcePortSubOption) {
+		if u, ok := src.(*net.UDPAddr); ok && u.Port > 0 {
+			peer.Port = u.Port
+		}
+	}
+	return peer
+}
+
+// relayedTo is the address a relay sent the request to, if that is one of
+// this host's addresses (on any interface, such as a service address on a
+// loopback or dummy interface; not 127/8), else nil, as it is for a request
+// that was not relayed. Without --address, netbootd answers relayed clients
+// as that address (server identifier, next server, HTTP boot URL), not as the
+// first address of the interface the request came in on; and it replies from
+// it. A relay sending to a (subnet) broadcast address, which no interface
+// has, gets the interface's first address.
+func relayedTo(req *dhcpv4.DHCPv4, oob *ipv4.ControlMessage) net.IP {
+	if req.GatewayIPAddr.IsUnspecified() || oob == nil {
+		return nil
+	}
+	dst := oob.Dst.To4()
+	if dst == nil || dst.IsLoopback() {
+		return nil
+	}
+	addrs, err := hostAddrs()
+	if err != nil {
+		return nil
+	}
+	for _, a := range addrs {
+		if a.Equal(dst) {
+			return dst
+		}
+	}
+	return nil
+}
+
+// hostAddrs lists this host's IP addresses; a variable for tests.
+var hostAddrs = func() ([]net.IP, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	ips := make([]net.IP, 0, len(addrs))
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			ips = append(ips, n.IP)
+		}
+	}
+	return ips, nil
 }

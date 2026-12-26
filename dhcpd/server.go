@@ -127,6 +127,11 @@ func (server *Server) Serve() {
 			return
 		}
 	}
+	// The destination address of each packet: for a relayed request, the
+	// address the relay sent it to, which is the one its clients reach.
+	if err := server.SetControlMessage(ipv4.FlagDst, true); err != nil {
+		server.logger.Warn().Err(err).Msg("cannot get the destination address of DHCP packets")
+	}
 
 	if server.address.IP.IsMulticast() {
 		err = server.JoinGroup(ifi, server.address)
