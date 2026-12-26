@@ -1,6 +1,6 @@
 """Assertions for the netbootd end-to-end test; run by run.sh inside the test namespace.
 
-Usage: checks.py services | persistence | mark <name> | wait <name> <query> <secs> | chain | boot | suspended
+Usage: checks.py services | persistence | mark <name> | wait <name> <query> <secs> | chain | boot | suspended | uefi
 
 Standard library only. Talks to netbootd at 10.99.0.1 and sends "probe" traffic
 from 10.99.0.50 (the probe manifest's address). E2E_WORK is the run's work
@@ -252,7 +252,9 @@ def services():
     cases = [("BIOS PXE", "PXEClient:Arch:00000:UNDI:002001", None, 0, "undionly.kpxe"),
              ("UEFI x64 PXE", "PXEClient:Arch:00007:UNDI:003000", None, 7, "ipxe.efi"),
              ("UEFI ARM64 PXE", "PXEClient:Arch:00011:UNDI:003000", None, 11, "ipxe_arm64.efi"),
-             ("iPXE", "PXEClient:Arch:00007:UNDI:003000", "iPXE", 7, "boot.ipxe")]
+             ("iPXE", "PXEClient:Arch:00007:UNDI:003000", "iPXE", 7, "boot.ipxe"),
+             ("UEFI x64 HTTP boot", "HTTPClient:Arch:00016:UNDI:003016", None, 16, f"http://{SERVER}:{HTTP_PORT}/ipxe.efi"),
+             ("UEFI ARM64 HTTP boot", "HTTPClient:Arch:00019:UNDI:003000", None, 19, f"http://{SERVER}:{HTTP_PORT}/ipxe_arm64.efi")]
     for name, vendor, uc, arch, bootfile in cases:
         r = dhcp_discover(vendor, uc, arch)
         if r is None:
@@ -262,6 +264,14 @@ def services():
         check(f"{name} offer: address and boot file",
               yiaddr == CLIENT_IP and o.get(67, b"").rstrip(b"\0") == bootfile.encode() and o.get(54) == socket.inet_aton(SERVER),
               (yiaddr, o.get(67), o.get(54)))
+        if vendor.startswith("HTTPClient"):
+            check(f"{name} offer: vendor class HTTPClient", o.get(60) == b"HTTPClient", o.get(60))
+            path = bootfile.split(str(HTTP_PORT), 1)[1]
+            st, _, body = req("GET", HTTP_PORT, f"{path}?spoof={CLIENT_IP}", src=PROBE)
+            with open(os.path.join(REPO, "static", path.lstrip("/")), "rb") as f:
+                check(f"{name}: the URL serves the bundled iPXE build", st == 200 and body == f.read(), (st, len(body)))
+        else:
+            check(f"{name} offer: no HTTPClient vendor class", o.get(60) != b"HTTPClient", o.get(60))
         if uc == "iPXE":
             check("iPXE offer carries ipxe.no-pxedhcp (175.176=1)", o.get(175) == bytes([176, 1, 1]), o.get(175))
             check("iPXE offer: hostname and next-server", o.get(12) == b"e2e-client" and o.get(66, b"").rstrip(b"\0") == SERVER.encode(),
@@ -553,6 +563,27 @@ def suspended():
     check("unsuspend client1", st == 200, st)
 
 
+def uefi():
+    log, con = log_since("uefi"), serial("uefi")
+    size = os.path.getsize(os.path.join(REPO, "static", "ipxe.efi"))
+    evs, _ = get_events("client1", f"after={after('uefi')}")
+    first = next((e for e in evs if e["type"] == "dhcp"), None)
+    check("UEFI HTTP boot: the firmware got the URL of ipxe.efi",
+          first is not None and first.get("fields", {}).get("bootFile") == f"http://{SERVER}:{HTTP_PORT}/ipxe.efi",
+          first)
+    check("UEFI HTTP boot: the firmware sent the HTTPClient vendor class",
+          "HTTPClient:Arch:00016" in log, re.findall(r"Class Identifier: \S+", log)[:3])
+    sent = [l for l in log.splitlines() if re.search(r"transfer finished .*client=10\.99\.0\.101 .*path=/ipxe\.efi ", l)]
+    check("HTTP: ipxe.efi sent to the firmware, complete", any(re.search(rf"\bsent={size}\b", l) for l in sent), sent)
+    steps = [(e["type"], e["message"].split(" ")[0] if e["type"] == "dhcp" else e["message"]) for e in evs]
+    want = [("dhcp", "OFFER"), ("dhcp", "ACK"), ("http", "/ipxe.efi"), ("dhcp", "OFFER"), ("dhcp", "ACK"),
+            ("tftp", "boot.ipxe"), ("http", "/beacon/script"), ("http", "/alpine/vmlinuz-virt"), ("http", "/alpine/initramfs-virt")]
+    it = iter(steps)
+    check("events: the UEFI HTTP boot, in order", all(w in it for w in want), steps)
+    check("UEFI: Alpine took its DHCP lease from netbootd", f"udhcpc: lease of {CLIENT_IP} obtained from {SERVER}" in con,
+          con.strip().splitlines()[-1:] if con.strip() else "empty serial log")
+
+
 if __name__ == "__main__":
     phase = sys.argv[1]
     if phase == "mark":
@@ -560,7 +591,7 @@ if __name__ == "__main__":
     elif phase == "wait":
         wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
-        {"services": lambda: (services(), profiles(), discovered(), metrics()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
+        {"services": lambda: (services(), profiles(), discovered(), metrics()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi}[phase]()
     if failures:
         print(f"{len(failures)} check(s) failed in phase {phase}")
         sys.exit(1)

@@ -31,6 +31,9 @@ type Server struct {
 	Events *events.Journal
 	// Metrics, if set, counts what the server does.
 	Metrics *metrics.Metrics
+	// HTTPPort is the port of netbootd's HTTP server, for the boot file URLs
+	// given to UEFI HTTP boot clients (0: 80).
+	HTTPPort int
 	// Discovered, if set, remembers clients whose MAC no manifest has.
 	Discovered *discovery.Registry
 

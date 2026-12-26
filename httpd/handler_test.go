@@ -60,7 +60,11 @@ mounts:
 }
 
 func get(srv *Server, target, remote string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest("GET", target, nil)
+	return do(srv, "GET", target, remote)
+}
+
+func do(srv *Server, method, target, remote string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, nil)
 	r.RemoteAddr = remote
 	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey,
 		&net.TCPAddr{IP: net.ParseIP("10.0.0.1"), Port: 8080}))
@@ -168,5 +172,22 @@ func TestMetricsCounted(t *testing.T) {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("missing %q in\n%s", want, w.Body)
 		}
+	}
+}
+
+func TestHead(t *testing.T) {
+	srv, j := newTestServer(t, "http://127.0.0.1:1/")
+	w := do(srv, "HEAD", "/files/f.txt", "10.0.0.5:1234")
+	if w.Code != 200 || w.Header().Get("Content-Length") != "5" || w.Body.Len() != 0 {
+		t.Fatalf("HEAD: %d %v %q", w.Code, w.Header(), w.Body)
+	}
+	if e := lastEvent(t, j); e.Fields["method"] != "HEAD" || e.Fields["sent"] != "0" {
+		t.Errorf("event: %+v", e)
+	}
+	if e := (do(srv, "GET", "/files/f.txt", "10.0.0.5:1234")); e.Code != 200 || lastEvent(t, j).Fields["method"] != "" {
+		t.Errorf("GET event has a method: %+v", lastEvent(t, j))
+	}
+	if w := do(srv, "POST", "/files/f.txt", "10.0.0.5:1234"); w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != "GET, HEAD" {
+		t.Errorf("POST: %d %v", w.Code, w.Header())
 	}
 }
