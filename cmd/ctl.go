@@ -212,19 +212,23 @@ func init() {
 	})
 }
 
-// noteUnreadable says on stderr that a netbootd.yml there could not be read
-// (such as the server's, as another user) and none other was, or that one
-// was ignored (owned by another user) and which one ctl reads instead.
+// noteUnreadable says on stderr why a netbootd.yml found was not read: one
+// ignored for who owns or may write it (the user may well have meant it to
+// be read), and which one is read instead; or, when none is read, one this
+// user may not read (such as the server's). A file of the server's skipped
+// for another one is not mentioned.
 func noteUnreadable() {
+	writeNote(os.Stderr, config.IgnoredErr, config.Unreadable, config.ReadErr, viper.ConfigFileUsed())
+}
+
+func writeNote(w io.Writer, ignored, unreadable, readErr error, used string) {
 	switch {
-	case config.Unreadable == nil:
-	case config.ReadErr != nil: // none read instead
-		fmt.Fprintf(os.Stderr, "note: %v: going on without it\n", config.Unreadable)
-	case config.Ignored(config.Unreadable):
-		// One the user may well have meant to be read: say which is.
-		// (A file of the server's this user may not read is skipped
-		// silently, as it always was.)
-		fmt.Fprintf(os.Stderr, "note: %v: using %s\n", config.Unreadable, viper.ConfigFileUsed())
+	case ignored != nil && readErr == nil:
+		fmt.Fprintf(w, "note: %v: using %s\n", ignored, used)
+	case ignored != nil:
+		fmt.Fprintf(w, "note: %v: going on without it\n", ignored)
+	case unreadable != nil && readErr != nil:
+		fmt.Fprintf(w, "note: %v: going on without it\n", unreadable)
 	}
 }
 

@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DSpeichert/netbootd/config"
@@ -80,7 +82,7 @@ func TestCtlIgnoresWritableConfig(t *testing.T) {
 	saved, savedArgs := config.SearchPaths, os.Args
 	t.Cleanup(func() {
 		config.SearchPaths, os.Args = saved, savedArgs
-		config.Strict, config.Unreadable, config.ReadErr = false, nil, nil
+		config.Strict, config.Unreadable, config.IgnoredErr, config.ReadErr = false, nil, nil, nil
 		ctlOutput = ""
 		rootCmd.SetArgs(nil)
 		viper.Reset()
@@ -92,19 +94,42 @@ func TestCtlIgnoresWritableConfig(t *testing.T) {
 	rootCmd.SetArgs(args)
 	rootCmd.SetOut(io.Discard)
 	rootCmd.Execute()
-	if !config.Strict || config.Unreadable == nil || viper.GetString("ctl.url") != "" {
-		t.Errorf("ctl read a world-writable netbootd.yml: Strict %v, Unreadable %v, ctl.url %q",
-			config.Strict, config.Unreadable, viper.GetString("ctl.url"))
+	if !config.Strict || config.IgnoredErr == nil || viper.GetString("ctl.url") != "" {
+		t.Errorf("ctl read a world-writable netbootd.yml: Strict %v, IgnoredErr %v, ctl.url %q",
+			config.Strict, config.IgnoredErr, viper.GetString("ctl.url"))
 	}
 
 	// The server reads it as found (running it is not an option here: the
 	// hook cobra runs is called directly). Strict is set first, so a hook
 	// that did not set it would show.
 	viper.Reset()
-	config.Strict, config.Unreadable, config.ReadErr = true, nil, nil
+	config.Strict, config.Unreadable, config.IgnoredErr, config.ReadErr = true, nil, nil, nil
 	os.Args = []string{"netbootd", "server", "-m", "./examples/"}
 	initConfig()
 	if config.Strict || viper.GetString("ctl.url") != "http://planted:1" {
 		t.Errorf("server: Strict %v, ctl.url %q", config.Strict, viper.GetString("ctl.url"))
+	}
+}
+
+func TestWriteNote(t *testing.T) {
+	perm := errors.New("open /etc/netbootd/netbootd.yml: permission denied")
+	ign := errors.New("ignored: /w/netbootd.yml: writable by others (mode 0666)")
+	none := errors.New("no netbootd.yml found")
+	for _, tc := range []struct {
+		ignored, unreadable, readErr error
+		want                         string
+	}{
+		{nil, nil, nil, ""},
+		{nil, perm, nil, ""}, // the server's skipped for the user's own: as before
+		{nil, perm, none, "note: " + perm.Error() + ": going on without it\n"},
+		{ign, nil, nil, "note: " + ign.Error() + ": using /home/u/netbootd.yml\n"},
+		{ign, perm, nil, "note: " + ign.Error() + ": using /home/u/netbootd.yml\n"},
+		{ign, perm, none, "note: " + ign.Error() + ": going on without it\n"},
+	} {
+		var b strings.Builder
+		writeNote(&b, tc.ignored, tc.unreadable, tc.readErr, "/home/u/netbootd.yml")
+		if b.String() != tc.want {
+			t.Errorf("writeNote(%v, %v, %v) = %q, want %q", tc.ignored, tc.unreadable, tc.readErr, b.String(), tc.want)
+		}
 	}
 }

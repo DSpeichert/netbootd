@@ -66,10 +66,12 @@ func InitConfig() {
 		case !fi.Mode().IsRegular():
 			continue
 		}
-		viper.SetConfigFile(path)
 		if Strict {
+			// The file is named to viper only once read, so that
+			// ConfigFileUsed never names one refused.
 			err = readChecked(path)
 		} else {
+			viper.SetConfigFile(path)
 			err = viper.ReadInConfig()
 		}
 		switch {
@@ -78,7 +80,9 @@ func InitConfig() {
 		case errors.Is(err, errNotOwned):
 			// A client does not read it, and says so; the next one found
 			// may still be.
-			unreadable(err)
+			if IgnoredErr == nil {
+				IgnoredErr = err
+			}
 		case errors.Is(err, fs.ErrPermission):
 			// A netbootd.yml found that this user may not read, such as the
 			// server's (it holds the API token): the server stops on it; a
@@ -88,7 +92,6 @@ func InitConfig() {
 			fatalConfig(path, err)
 		}
 	}
-	viper.SetConfigFile("")
 	// Logged by the server once it has set up logging; clients (ctl) say
 	// nothing.
 	ReadErr = errNoConfig
@@ -96,9 +99,9 @@ func InitConfig() {
 
 var errNotOwned = errors.New("ignored")
 
-// Ignored reports whether err (Unreadable, say) is a netbootd.yml a Strict
-// client did not read because of who owns it or may write it.
-func Ignored(err error) bool { return errors.Is(err, errNotOwned) }
+// IgnoredErr is, for a Strict client, the first netbootd.yml found and not
+// read because another user owns it or others may write it.
+var IgnoredErr error
 
 // readChecked reads path into viper after checking, on the file it opened (so
 // that it cannot be swapped between the check and the read, through a
@@ -130,6 +133,7 @@ func readChecked(path string) error {
 	if err := viper.ReadConfig(f); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
+	viper.SetConfigFile(path)
 	return nil
 }
 
@@ -165,11 +169,10 @@ var errNoConfig = errors.New("no netbootd.yml found in " + strings.Join(SearchPa
 // ReadErr is why no config file was read, if none was read.
 var ReadErr error
 
-// Unreadable is the first problem with a netbootd.yml found before the one
-// read, if any: one there that may not be read (permission denied, on it or
-// its directory), which stops the server, as its own file must not be
-// skipped; or, for a Strict client only, one ignored because another user
-// owns it or others may write it.
+// Unreadable is the first netbootd.yml found before the one read, if any,
+// that may not be read (permission denied, on it or its directory): it stops
+// the server, as its own file must not be skipped; a client reads the next
+// one found.
 var Unreadable error
 
 // Read (or re-read) the config from external source
