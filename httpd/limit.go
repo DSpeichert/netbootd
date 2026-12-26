@@ -10,6 +10,8 @@ import (
 // with netutil.LimitListener, which would let one client hold the queue).
 type limits struct {
 	total, perIP int
+	// refused, if set, is told of a connection closed for being over a cap.
+	refused func(ip string)
 
 	mu   sync.Mutex
 	open int
@@ -60,6 +62,9 @@ func (ll *limitListener) Accept() (net.Conn, error) {
 		}
 		if !ll.l.acquire(ip) {
 			c.Close()
+			if ll.l.refused != nil {
+				ll.l.refused(ip)
+			}
 			continue
 		}
 		return &limitConn{Conn: c, release: func() { ll.l.release(ip) }}, nil
@@ -70,6 +75,15 @@ type limitConn struct {
 	net.Conn
 	once    sync.Once
 	release func()
+}
+
+// CloseWrite keeps net/http's lingering close (half-close, then drain) after
+// an error response.
+func (c *limitConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
 }
 
 func (c *limitConn) Close() error {

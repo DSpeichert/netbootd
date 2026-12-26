@@ -28,8 +28,10 @@ const (
 	maxConns      = 256
 	maxConnsPerIP = 8
 	// idleTimeout closes a TCP connection that has sent nothing for this
-	// long; a forwarding syslog daemon reconnects when it has more to say.
-	idleTimeout = 5 * time.Minute
+	// long. Long, as a forwarding syslog daemon may lose the first message
+	// it writes to a connection the server has closed; the connection caps
+	// are what keep idle connections from piling up.
+	idleTimeout = time.Hour
 )
 
 // Server receives syslog over UDP and TCP. It frames and reads messages itself
@@ -144,7 +146,7 @@ func (server *Server) serveUDP(conn net.PacketConn) {
 		// A datagram is one message; it may still carry an RFC 6587 octet
 		// count, or several lines of which the first is the message.
 		_, msg, err := splitFrame(buf[:n], true)
-		if err != nil || msg == nil {
+		if err != nil || len(msg) == 0 {
 			continue
 		}
 		server.handle(msg, addr.String())
@@ -207,7 +209,8 @@ func (server *Server) serveConn(conn net.Conn) {
 	defer conn.Close()
 	client := conn.RemoteAddr().String()
 	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 4096), maxMessage)
+	// Room for a maxMessage message and its octet count.
+	scanner.Buffer(make([]byte, 4096), maxMessage+16)
 	scanner.Split(splitFrame)
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(server.idleTimeout))

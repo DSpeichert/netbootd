@@ -8,6 +8,7 @@ import (
 
 	"github.com/DSpeichert/netbootd/config"
 	"github.com/DSpeichert/netbootd/events"
+	"github.com/DSpeichert/netbootd/internal/ratelog"
 	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/pin/tftp"
@@ -38,6 +39,7 @@ type Server struct {
 	mu        sync.Mutex
 	transfers map[string]int // by client IP
 	total     int
+	busyLog   ratelog.Limiter
 	// for tests
 	proxyIdle time.Duration
 
@@ -64,6 +66,7 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 		}},
 		transfers: map[string]int{},
 		proxyIdle: proxyIdleTimeout,
+		busyLog:   ratelog.Limiter{Interval: 10 * time.Second},
 		logger:    log.With().Str("service", "tftp").Logger(),
 		store:     store,
 		rootPath:  rootPath,

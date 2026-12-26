@@ -19,6 +19,14 @@ var config Config
 // otherwise netbootd.yml is searched for in the default locations.
 var ConfigFile string
 
+// Strict, set for the clients (ctl, dashboard) before InitConfig, reads a
+// searched netbootd.yml only if this user or root owns it and others may not
+// write it (see checkOwner): it names the API that a token given on the
+// command line or in the environment is sent to, so one planted in a shared
+// working directory must not be read. The server is not strict: run as root
+// from a checkout or an unpacked release, its netbootd.yml is a user's.
+var Strict bool
+
 // SearchPaths are the directories searched, in order, for netbootd.yml
 // (or netbootd.yaml) without --config.
 var SearchPaths = []string{"/etc/netbootd", "$HOME/.config/netbootd", "."}
@@ -58,17 +66,19 @@ func InitConfig() {
 		case !fi.Mode().IsRegular():
 			continue
 		}
-		if err := checkOwner(path, fi); err != nil {
-			// Not read, and not skipped silently: the server stops on it
-			// as on one it may not read.
-			unreadable(err)
-			continue
-		}
 		viper.SetConfigFile(path)
-		err = viper.ReadInConfig()
+		if Strict {
+			err = readChecked(path)
+		} else {
+			err = viper.ReadInConfig()
+		}
 		switch {
 		case err == nil:
 			return
+		case errors.Is(err, errNotOwned):
+			// A client does not read it, and says so; the next one found
+			// may still be.
+			unreadable(err)
 		case errors.Is(err, fs.ErrPermission):
 			// A netbootd.yml found that this user may not read, such as the
 			// server's (it holds the API token): the server stops on it; a
@@ -82,6 +92,38 @@ func InitConfig() {
 	// Logged by the server once it has set up logging; clients (ctl) say
 	// nothing.
 	ReadErr = errNoConfig
+}
+
+var errNotOwned = errors.New("not used")
+
+// readChecked reads path into viper after checking, on the file it opened (so
+// that it cannot be swapped between the check and the read, through a
+// symlink, say), who owns it and who may write it.
+func readChecked(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s: not a regular file", path)
+	}
+	if err := checkOwner(path, fi); err != nil {
+		return fmt.Errorf("%w: %w", errNotOwned, err)
+	}
+	ext := strings.TrimPrefix(filepath.Ext(path), ".")
+	if ext == "" {
+		ext = "yaml"
+	}
+	viper.SetConfigType(ext)
+	if err := viper.ReadConfig(f); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
 }
 
 func unreadable(err error) {
@@ -117,8 +159,9 @@ var errNoConfig = errors.New("no netbootd.yml found in " + strings.Join(SearchPa
 var ReadErr error
 
 // Unreadable is the first error reading a netbootd.yml that is there but may
-// not be read (permission denied, on it or its directory), or is not used
-// because another user owns it or others may write it, before the one read,
+// not be read (permission denied, on it or its directory), or, for a Strict
+// client, is not used because another user owns it or others may write it,
+// before the one read,
 // if any: the server stops on it, as its own file must not be skipped.
 var Unreadable error
 

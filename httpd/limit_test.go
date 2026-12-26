@@ -2,8 +2,11 @@ package httpd
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -121,4 +124,45 @@ func TestConnectionCapPerIP(t *testing.T) {
 	}
 	conns[0].Close()
 	waitConns(t, srv, 1)
+}
+
+// A response without a body, sent after an upstream took longer than the
+// write timeout, still reaches the client.
+func TestBodylessAfterSlowUpstream(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(600 * time.Millisecond)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer up.Close()
+	srv, _ := newTestServer(t, up.URL+"/")
+	srv.writeTimeout = 300 * time.Millisecond
+	addr := serveReal(t, srv)
+	resp, err := http.Get("http://" + addr + "/up/x?spoof=10.0.0.5")
+	if err != nil {
+		t.Fatalf("lost the 204: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("status %d, want 204", resp.StatusCode)
+	}
+}
+
+type failingReader struct{ n int }
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.n <= 0 {
+		return 0, errors.New("read failed")
+	}
+	k := min(f.n, len(p))
+	f.n -= k
+	return k, nil
+}
+
+// A source that fails mid-body is recorded as a failed transfer.
+func TestReadFromKeepsSourceError(t *testing.T) {
+	rec := &statusRecorder{ResponseWriter: httptest.NewRecorder()}
+	n, err := rec.ReadFrom(&failingReader{n: 100})
+	if err == nil || rec.err == nil || n != 100 || rec.written != 100 {
+		t.Fatalf("n %d err %v rec.err %v written %d", n, err, rec.err, rec.written)
+	}
 }

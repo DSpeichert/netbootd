@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/DSpeichert/netbootd/events"
@@ -238,6 +239,10 @@ func (s *statusRecorder) WriteHeader(code int) {
 	if s.code == 0 && code >= 200 {
 		s.code = code
 	}
+	// A response with no body is written only after this, when the
+	// handler returns: the deadline set when the request came in may have
+	// passed (a slow upstream) by then.
+	s.extendDeadline()
 	s.ResponseWriter.WriteHeader(code)
 }
 
@@ -263,8 +268,16 @@ func (s *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
 	// Copied in chunks through Write, not with the underlying writer's
 	// ReadFrom (sendfile): each chunk moves the write deadline on, and one
 	// sendfile call could not.
-	return io.CopyBuffer(writeOnly{s}, src, make([]byte, 32*1024))
+	buf := copyBufs.Get().(*[]byte)
+	defer copyBufs.Put(buf)
+	n, err := io.CopyBuffer(writeOnly{s}, src, *buf)
+	if err != nil && s.err == nil {
+		s.err = err // reading the source failed (Write keeps write errors)
+	}
+	return n, err
 }
+
+var copyBufs = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
 
 // writeOnly hides statusRecorder's ReadFrom from io.Copy.
 type writeOnly struct{ s *statusRecorder }

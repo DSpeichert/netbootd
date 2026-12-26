@@ -29,11 +29,17 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 	manifest := store.Effective(server.store, server.store.FindByIP(raddr.IP))
 	if manifest != nil {
 		if !server.acquire(raddr.IP.String()) {
-			server.logger.Warn().
-				Str("path", filename).
-				Str("client", raddr.IP.String()).
-				Msg("too many transfers in progress")
-			server.record(manifest.ID, filename, "", 0, errBusy)
+			// Not recorded in the manifest's events: anyone can send
+			// these with its address, and they would push the real ones
+			// out.
+			if ok, more := server.busyLog.Allow(); ok {
+				server.logger.Warn().
+					Str("path", filename).
+					Str("client", raddr.IP.String()).
+					Int("more_refused", more).
+					Msg("too many transfers in progress")
+			}
+			server.Metrics.Transfer("tftp", "", false, 0)
 			return errBusy
 		}
 		defer server.release(raddr.IP.String())
@@ -96,7 +102,9 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 		if resp.ContentLength >= 0 {
 			rf.(tftp.OutgoingTransfer).SetSize(resp.ContentLength)
 		}
-		body = newIdleReader(resp.Body, server.proxyIdle, cancel)
+		idle := newIdleReader(resp.Body, server.proxyIdle, cancel)
+		defer idle.stop()
+		body = idle
 	} else {
 		defer file.Body.Close()
 		rf.(tftp.OutgoingTransfer).SetSize(file.Size)
@@ -139,6 +147,8 @@ type idleReader struct {
 func newIdleReader(r io.Reader, d time.Duration, cancel context.CancelFunc) *idleReader {
 	return &idleReader{r: r, d: d, timer: time.AfterFunc(d, cancel)}
 }
+
+func (r *idleReader) stop() { r.timer.Stop() }
 
 func (r *idleReader) Read(p []byte) (int, error) {
 	r.timer.Reset(r.d)

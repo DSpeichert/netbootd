@@ -10,8 +10,8 @@ import (
 )
 
 // checkOwner refuses a config file that someone other than this user (or
-// root) owns or may write: it can name the API a token is sent to, so one
-// planted in a shared working directory must not be read.
+// root) owns or that others may write. Group write is allowed only for this
+// user's own primary group (umask 002 with a group per user is common).
 func checkOwner(path string, fi fs.FileInfo) error {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
@@ -20,8 +20,9 @@ func checkOwner(path string, fi fs.FileInfo) error {
 	if st.Uid != uint32(os.Geteuid()) && st.Uid != 0 {
 		return fmt.Errorf("%s: owned by uid %d, not this user or root: ignored", path, st.Uid)
 	}
-	if fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s: writable by group or others (mode %04o): ignored", path, fi.Mode().Perm())
+	perm := fi.Mode().Perm()
+	if perm&0o002 != 0 || (perm&0o020 != 0 && st.Gid != uint32(os.Getegid())) {
+		return fmt.Errorf("%s: writable by others (mode %04o): ignored", path, perm)
 	}
 	return nil
 }

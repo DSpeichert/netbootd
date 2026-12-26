@@ -48,3 +48,20 @@ func TestCtlAPI(t *testing.T) {
 		t.Errorf("flags: %q %q", u, a)
 	}
 }
+
+func TestClientCommand(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"ctl", "manifests", "list"}, true},
+		{[]string{"--debug", "ctl", "status"}, true},
+		{[]string{"dashboard"}, true},
+		{[]string{"server", "-m", "./examples/"}, false},
+		{[]string{}, false},
+	} {
+		if got := clientCommand(tc.args); got != tc.want {
+			t.Errorf("clientCommand(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}

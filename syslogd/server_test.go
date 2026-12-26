@@ -2,6 +2,7 @@ package syslogd
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -216,4 +217,19 @@ func TestSplitFrame(t *testing.T) {
 			t.Errorf("splitFrame(%q, %v) = %d, %q, %v; want %d, %q, err=%v", tc.in, tc.atEOF, adv, tok, err, tc.adv, tc.tok, tc.err)
 		}
 	}
+}
+
+// An octet-counted message of the largest size allowed gets through.
+func TestServer_TCPLargestFrame(t *testing.T) {
+	s, j := start(t)
+	c, err := net.Dial("tcp", s.tcp[0].Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	head := "<13>Jan  2 15:04:05 host app: big "
+	msg := head + string(bytes.Repeat([]byte("x"), maxMessage-len(head)))
+	c.Write([]byte(strconv.Itoa(len(msg)) + " " + msg))
+	c.Write([]byte("<13>Jan  2 15:04:05 host app: after big\n"))
+	waitFor(t, j, "after big")
 }

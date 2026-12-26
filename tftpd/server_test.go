@@ -150,3 +150,41 @@ func TestProxyClientTimeouts(t *testing.T) {
 		t.Fatalf("proxy transport without timeouts: %+v", s.httpClient.Transport)
 	}
 }
+
+// A client that sends an RRQ and never ACKs gives its slot back after the
+// shortened retries (about 3 × 2 s plus backoff), not the library's ~30 s.
+func TestUnackedTransferReleased(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the TFTP retries")
+	}
+	s, addr := start(t, "  - path: /hello\n    content: hi\n")
+	c, err := net.Dial("udp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write(append([]byte{0, 1}, "/hello\x00octet\x00"...))
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		s.mu.Lock()
+		n := s.total
+		s.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("RRQ never took a slot")
+		}
+	}
+	begin := time.Now()
+	for deadline := begin.Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		s.mu.Lock()
+		n := s.total
+		s.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slot still held after %v", time.Since(begin))
+		}
+	}
+}

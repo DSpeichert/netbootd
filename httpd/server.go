@@ -7,6 +7,7 @@ import (
 
 	"github.com/DSpeichert/netbootd/config"
 	"github.com/DSpeichert/netbootd/events"
+	"github.com/DSpeichert/netbootd/internal/ratelog"
 	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/rs/zerolog"
@@ -58,6 +59,13 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 	}
 
 	server.httpServer.Handler = Handler{server: server}
+	refusedLog := &ratelog.Limiter{Interval: 10 * time.Second}
+	server.limits.refused = func(ip string) {
+		if ok, more := refusedLog.Allow(); ok {
+			server.logger.Warn().Str("client", ip).Int("more_refused", more).
+				Msg("connection refused: too many open connections")
+		}
+	}
 
 	return server, nil
 }

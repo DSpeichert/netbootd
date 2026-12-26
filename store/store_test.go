@@ -299,31 +299,35 @@ func TestSetSuspended_AtomicWithWrites(t *testing.T) {
 	for _, b := range allBackends(t) {
 		t.Run(b.name, func(t *testing.T) {
 			s := b.make(t)
-			for round := 0; round < 200; round++ {
-				m := testManifest(t, "m", "10.0.0.5", "aa:bb:cc:dd:ee:01")
+			rounds := 50000 // the memory store's window is short
+			if b.name != "memory" {
+				rounds = 200
+			}
+			// race runs a and b at once, released together.
+			race := func(a, b func()) {
+				var wg sync.WaitGroup
+				start := make(chan struct{})
+				wg.Add(2)
+				go func() { defer wg.Done(); <-start; a() }()
+				go func() { defer wg.Done(); <-start; b() }()
+				close(start)
+				wg.Wait()
+			}
+			m := testManifest(t, "m", "10.0.0.5", "aa:bb:cc:dd:ee:01")
+			for round := 0; round < rounds; round++ {
+				m.Hostname = "old"
 				if err := s.PutManifest(m); err != nil {
 					t.Fatal(err)
 				}
-				var wg sync.WaitGroup
-				wg.Add(2)
-				go func() { defer wg.Done(); s.SetSuspended("m", round%2 == 0) }()
-				go func() { defer wg.Done(); s.ForgetManifest("m") }()
-				wg.Wait()
+				race(func() { s.SetSuspended("m", round%2 == 0) }, func() { s.ForgetManifest("m") })
 				if s.Find("m") != nil {
 					t.Fatalf("round %d: SetSuspended brought back a deleted manifest", round)
 				}
 
-				m.Hostname = "old"
 				s.PutManifest(m)
-				wg.Add(2)
-				go func() { defer wg.Done(); s.SetSuspended("m", true) }()
-				go func() {
-					defer wg.Done()
-					m2 := m
-					m2.Hostname = "new"
-					s.PutManifest(m2)
-				}()
-				wg.Wait()
+				m2 := m
+				m2.Hostname = "new"
+				race(func() { s.SetSuspended("m", true) }, func() { s.PutManifest(m2) })
 				if got := s.Find("m"); got == nil || got.Hostname != "new" {
 					t.Fatalf("round %d: SetSuspended undid a PUT: %+v", round, got)
 				}

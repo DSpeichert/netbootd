@@ -18,7 +18,10 @@ var (
 )
 
 func init() {
-	cobra.OnInitialize(config.InitConfig)
+	cobra.OnInitialize(func() {
+		config.Strict = clientCommand(os.Args[1:])
+		config.InitConfig()
+	})
 	rootCmd.PersistentFlags().StringVarP(&config.ConfigFile, "config", "c", "", "config file to read instead of searching for netbootd.yml (format from its extension, YAML without one)")
 
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "enable debug logging")
@@ -44,6 +47,18 @@ var rootCmd = &cobra.Command{
 Unlike heavy, complex solutions like Foreman, netbootd is very lightweight and without many features,
 allows for complete flexibility in provisioning machines.`,
 	Version: version + " (" + commit + ") built " + date,
+}
+
+// clientCommand reports whether args run ctl or the dashboard: clients that
+// send a token to the API their config names (see config.Strict).
+func clientCommand(args []string) bool {
+	c, _, err := rootCmd.Find(args)
+	for ; err == nil && c != nil; c = c.Parent() {
+		if c == ctlCmd || c == dashboardCmd {
+			return true
+		}
+	}
+	return false
 }
 
 func Execute() {
