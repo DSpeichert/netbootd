@@ -230,7 +230,8 @@ type ContentContext struct {
 	ApiBaseUrl *url.URL
 	// Host to Syslog service (IP and port)
 	SyslogHost string
-	// Copy of Manifest
+	// Manifest is a copy (Manifest.Clone) of the requester's effective
+	// manifest, the template's own to change.
 	Manifest *Manifest
 }
 

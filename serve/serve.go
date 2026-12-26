@@ -182,7 +182,9 @@ func render(mount mfest.Mount, m *mfest.Manifest, req Request) ([]byte, error) {
 		HttpBaseUrl: req.HttpBaseUrl,
 		ApiBaseUrl:  req.ApiBaseUrl,
 		SyslogHost:  req.SyslogHost,
-		Manifest:    m,
+		// m is the store's, shared with every other request: the template
+		// gets its own copy to change.
+		Manifest: m.Clone(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("mount %s: executing content template: %w", mount.Path, err)
