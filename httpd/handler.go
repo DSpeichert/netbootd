@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/serve"
@@ -142,7 +143,8 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Str("kind", string(file.Kind)).
 		Msg("resolved request")
 
-	rec := &statusRecorder{ResponseWriter: w}
+	rec := &statusRecorder{ResponseWriter: w, writeTimeout: h.server.writeTimeout}
+	rec.extendDeadline()
 	w = rec
 	defer func() {
 		// ReverseProxy panics with http.ErrAbortHandler when copying the
@@ -226,6 +228,8 @@ type statusRecorder struct {
 	code    int
 	written int64
 	err     error
+
+	writeTimeout time.Duration
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
@@ -241,6 +245,7 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	if s.code == 0 {
 		s.code = http.StatusOK
 	}
+	s.extendDeadline()
 	n, err := s.ResponseWriter.Write(b)
 	s.written += int64(n)
 	if err != nil && s.err == nil {
@@ -255,18 +260,24 @@ func (s *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
 	if s.code == 0 {
 		s.code = http.StatusOK
 	}
-	var n int64
-	var err error
-	if rf, ok := s.ResponseWriter.(io.ReaderFrom); ok {
-		n, err = rf.ReadFrom(src)
-	} else {
-		n, err = io.Copy(struct{ io.Writer }{s.ResponseWriter}, src)
+	// Copied in chunks through Write, not with the underlying writer's
+	// ReadFrom (sendfile): each chunk moves the write deadline on, and one
+	// sendfile call could not.
+	return io.CopyBuffer(writeOnly{s}, src, make([]byte, 32*1024))
+}
+
+// writeOnly hides statusRecorder's ReadFrom from io.Copy.
+type writeOnly struct{ s *statusRecorder }
+
+func (w writeOnly) Write(b []byte) (int, error) { return w.s.Write(b) }
+
+// extendDeadline gives the next write writeTimeout to complete: a client that
+// stops reading is dropped then, while a slow one that keeps reading may take
+// as long as a large image needs.
+func (s *statusRecorder) extendDeadline() {
+	if s.writeTimeout > 0 {
+		_ = http.NewResponseController(s.ResponseWriter).SetWriteDeadline(time.Now().Add(s.writeTimeout))
 	}
-	s.written += n
-	if err != nil && s.err == nil {
-		s.err = err
-	}
-	return n, err
 }
 
 func (s *statusRecorder) status() int {

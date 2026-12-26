@@ -25,20 +25,36 @@ type Server struct {
 	Events *events.Journal
 	// Metrics, if set, counts what the server does.
 	Metrics *metrics.Metrics
+
+	writeTimeout time.Duration
+	limits       limits
 }
+
+const (
+	// writeTimeout is how long one write to a client may block: a client
+	// that stops reading is dropped then.
+	writeTimeout = 30 * time.Second
+	// maxConns bounds open connections, and maxConnsPerIP those from one
+	// address; connections over either are closed at once.
+	maxConns      = 512
+	maxConnsPerIP = 32
+)
 
 func NewServer(store store.Store, rootPath string, hints config.ServerHints) (server *Server, err error) {
 
 	server = &Server{
 		httpServer: &http.Server{
-			ReadTimeout:    10 * time.Second,
-			MaxHeaderBytes: 1 << 20,
-			IdleTimeout:    10 * time.Second,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			MaxHeaderBytes:    1 << 20,
+			IdleTimeout:       10 * time.Second,
 		},
-		logger:   log.With().Str("service", "http").Logger(),
-		store:    store,
-		rootPath: rootPath,
-		hints:    hints,
+		writeTimeout: writeTimeout,
+		limits:       limits{total: maxConns, perIP: maxConnsPerIP},
+		logger:       log.With().Str("service", "http").Logger(),
+		store:        store,
+		rootPath:     rootPath,
+		hints:        hints,
 	}
 
 	server.httpServer.Handler = Handler{server: server}
@@ -47,5 +63,5 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 }
 
 func (server *Server) Serve(l net.Listener) error {
-	return server.httpServer.Serve(l)
+	return server.httpServer.Serve(server.limits.listener(l))
 }
