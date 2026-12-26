@@ -8,6 +8,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/journald"
 	"github.com/rs/zerolog/log"
+	"github.com/spf13/viper"
 )
 
 var (
@@ -26,6 +27,11 @@ func init() {
 
 func InitZeroLog() {
 	if !zerologInitDone {
+		// Flags set these directly; the config file and environment reach them via viper.
+		ZeroLogJournalDDisabled = ZeroLogJournalDDisabled || viper.GetBool("disable-journal-logger")
+		ZeroLogNoColor = ZeroLogNoColor || viper.GetBool("no-color")
+		ZeroLogEnableJSONLogger = ZeroLogEnableJSONLogger || viper.GetBool("enable-json-logger")
+
 		var output io.Writer
 		output = os.Stderr
 		if !ZeroLogEnableJSONLogger {

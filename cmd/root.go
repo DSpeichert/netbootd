@@ -20,19 +20,19 @@ var (
 func init() {
 	cobra.OnInitialize(config.InitConfig)
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "enable debug logging")
-	viper.BindPFlag("debug", rootCmd.Flags().Lookup("debug"))
+	viper.BindPFlag("debug", rootCmd.PersistentFlags().Lookup("debug"))
 
 	rootCmd.PersistentFlags().BoolVar(&trace, "trace", false, "enable trace logging")
-	viper.BindPFlag("trace", rootCmd.Flags().Lookup("trace"))
+	viper.BindPFlag("trace", rootCmd.PersistentFlags().Lookup("trace"))
 
 	rootCmd.PersistentFlags().BoolVar(&config.ZeroLogJournalDDisabled, "disable-journal-logger", false, "disable zerolog journald logger")
-	viper.BindPFlag("disable-journal-logger", rootCmd.Flags().Lookup("disable-journal-logger"))
+	viper.BindPFlag("disable-journal-logger", rootCmd.PersistentFlags().Lookup("disable-journal-logger"))
 
 	rootCmd.PersistentFlags().BoolVar(&config.ZeroLogNoColor, "no-color", false, "disable colored logging")
-	viper.BindPFlag("no-color", rootCmd.Flags().Lookup("no-color"))
+	viper.BindPFlag("no-color", rootCmd.PersistentFlags().Lookup("no-color"))
 
 	rootCmd.PersistentFlags().BoolVar(&config.ZeroLogEnableJSONLogger, "enable-json-logger", false, "enable JSON logging")
-	viper.BindPFlag("enable-json-logger", rootCmd.Flags().Lookup("enable-json-logger"))
+	viper.BindPFlag("enable-json-logger", rootCmd.PersistentFlags().Lookup("enable-json-logger"))
 }
 
 var rootCmd = &cobra.Command{

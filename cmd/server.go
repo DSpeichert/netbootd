@@ -195,7 +195,6 @@ var serverCmd = &cobra.Command{
 				log.Error().Err(err).Msg("Error initializing TLS HTTP API listener!")
 			}()
 		} else {
-			go apiServer.Serve(connApi)
 			log.Info().Interface("api", connApi.Addr()).Msg("HTTP API listening...")
 			go func() {
 				err := apiServer.Serve(connApi)
