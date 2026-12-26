@@ -67,13 +67,20 @@ func TestSlowReaderDropped(t *testing.T) {
 	waitConns(t, srv, 0)
 }
 
-// A client that keeps reading is not cut off, however long it takes: its
-// small receive buffer makes each of the server's writes block, for longer in
-// total than the write timeout.
+// A client that keeps reading is not cut off, however long it takes: with
+// its small receive buffer and a file far larger than the socket buffers,
+// the server's writes block on it throughout, for several times the write
+// timeout in all. The client reads at a set rate by the clock (catching up
+// after any stall of its own), fast enough that no one write of the server's
+// (32 KiB) waits near the timeout, even on a slow, loaded machine.
 func TestSteadyReaderNotDropped(t *testing.T) {
 	srv, _ := newTestServer(t, "http://127.0.0.1:1")
 	srv.setWriteTimeout(1500 * time.Millisecond)
-	size := 24 << 20
+	const (
+		size     = 64 << 20
+		rate     = 512 << 10 // bytes per second: a 32 KiB write waits ~60 ms
+		duration = 4 * 1500 * time.Millisecond
+	)
 	if err := os.WriteFile(filepath.Join(srv.rootPath, "files", "big.img"), make([]byte, size), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -85,23 +92,21 @@ func TestSteadyReaderNotDropped(t *testing.T) {
 	defer c.Close()
 	c.(*net.TCPConn).SetReadBuffer(4096)
 	io.WriteString(c, "GET /files/big.img?spoof=10.0.0.5 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-	buf := make([]byte, 16<<10)
+	buf := make([]byte, 4<<10)
 	var n int
 	start := time.Now()
-	for {
+	for time.Since(start) < duration {
 		k, err := c.Read(buf)
 		n += k
 		if err != nil {
-			break
+			t.Fatalf("dropped after %d bytes in %v: %v", n, time.Since(start), err)
 		}
-		time.Sleep(time.Millisecond) // slow, but steady
+		if ahead := time.Duration(float64(n)/rate*float64(time.Second)) - time.Since(start); ahead > 0 {
+			time.Sleep(ahead)
+		}
 	}
-	took := time.Since(start)
-	if n < size {
-		t.Fatalf("got %d bytes in %v, want at least %d", n, took, size)
-	}
-	if took < 3*srv.writeTimeout {
-		t.Skipf("transfer took only %v: too fast to test the per-write deadline", took)
+	if n >= size {
+		t.Fatalf("whole file read in %v: the server's writes never blocked", time.Since(start))
 	}
 }
 
