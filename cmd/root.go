@@ -19,6 +19,8 @@ var (
 
 func init() {
 	cobra.OnInitialize(config.InitConfig)
+	rootCmd.PersistentFlags().StringVarP(&config.ConfigFile, "config", "c", "", "config file to read instead of searching for netbootd.yml (format from its extension, YAML without one)")
+
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "enable debug logging")
 	viper.BindPFlag("debug", rootCmd.PersistentFlags().Lookup("debug"))
 

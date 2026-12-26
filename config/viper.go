@@ -1,6 +1,8 @@
 package config
 
 import (
+	"path/filepath"
+
 	"github.com/fsnotify/fsnotify"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/viper"
@@ -8,13 +10,25 @@ import (
 
 var config Config
 
+// ConfigFile, when set (by the --config flag), is the only config file read;
+// otherwise netbootd.yml is searched for in the default locations.
+var ConfigFile string
+
 // https://github.com/spf13/viper
 func InitConfig() {
-	viper.SetConfigName("netbootd")
-	viper.SetConfigType("yaml")
-	viper.AddConfigPath("/etc/netbootd/")
-	viper.AddConfigPath("$HOME/.config/netbootd/")
-	viper.AddConfigPath(".")
+	if ConfigFile != "" {
+		viper.SetConfigFile(ConfigFile)
+		// The extension picks the format (yaml, json, toml, ...); YAML without one.
+		if filepath.Ext(ConfigFile) == "" {
+			viper.SetConfigType("yaml")
+		}
+	} else {
+		viper.SetConfigName("netbootd")
+		viper.SetConfigType("yaml")
+		viper.AddConfigPath("/etc/netbootd/")
+		viper.AddConfigPath("$HOME/.config/netbootd/")
+		viper.AddConfigPath(".")
+	}
 
 	viper.SetDefault("store.backend", "memory")
 	viper.SetDefault("store.diskPath", "/var/lib/netbootd/manifests/")
@@ -24,7 +38,10 @@ func InitConfig() {
 	viper.AutomaticEnv()
 
 	err := viper.ReadInConfig()
-	if err != nil {
+	if err != nil && ConfigFile != "" {
+		InitZeroLog()
+		log.Fatal().Err(err).Str("path", ConfigFile).Msg("error reading config file")
+	} else if err != nil {
 		InitZeroLog()
 		log.Debug().
 			Err(err).

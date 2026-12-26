@@ -223,18 +223,22 @@ Usage:
   netbootd server [flags]
 
 Flags:
-  -a, --address string        IP address to listen on (DHCP, TFTP, HTTP)
-  -r, --api-port int          HTTP API port to listen on (default 8081)
-      --api-tls-cert string   Path to TLS certificate API
-      --api-tls-key string    Path to TLS certificate for API
-  -h, --help                  help for server
-  -p, --http-port int         HTTP port to listen on (default 8080)
-  -i, --interface string      interface to listen on, e.g. eth0 (DHCP)
-  -m, --manifests string      load manifests from directory
-      --root string           if not given as an absolute path, a mount's path.localDir is relative to this directory
-  -s, --syslog-port int       Syslog port to listen on (default 514)
+  -a, --address string         IP address to listen on (DHCP, TFTP, HTTP)
+  -r, --api-port int           HTTP API port to listen on (default 8081)
+      --api-tls-cert string    Path to TLS certificate API
+      --api-tls-key string     Path to TLS certificate for API
+      --disk-path string       directory for the disk store backend
+  -h, --help                   help for server
+  -p, --http-port int          HTTP port to listen on (default 8080)
+  -i, --interface string       interface to listen on, e.g. eth0 (DHCP)
+  -m, --manifests string       optional directory of manifests to import into the store once at startup
+      --root string            if not given as an absolute path, a mount's path.localDir is relative to this directory
+      --sqlite-path string     database file for the sqlite store backend
+      --store-backend string   store backend: memory (default), disk or sqlite
+  -s, --syslog-port int        Syslog port to listen on (default 514)
 
 Global Flags:
+  -c, --config string            config file to read instead of searching for netbootd.yml (format from its extension, YAML without one)
   -d, --debug                    enable debug logging
       --disable-journal-logger   disable zerolog journald logger
       --enable-json-logger       enable JSON logging
@@ -243,6 +247,9 @@ Global Flags:
 ```
 
 Run e.g. `./netbootd --trace server -m ./examples/`
+
+Without `--config`, the config file `netbootd.yml` is read from the first of `/etc/netbootd/`,
+`$HOME/.config/netbootd/` and the current directory that has one.
 
 `--address` sets the IP that TFTP, HTTP, Syslog and the API bind to, and that DHCP announces as the server
 identifier. DHCP itself always listens on `0.0.0.0:67` (clients without an address broadcast), bound to the interface
