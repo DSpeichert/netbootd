@@ -1,0 +1,51 @@
+---
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ipxe-qemu
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/netbootd-e2e/alpine
+          key: alpine-${{ hashFiles('test/e2e/run.sh') }}
+      - run: test/e2e/run.sh
+        env:
+          E2E_WORKDIR: ${{ runner.temp }}/e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: |
+            ${{ runner.temp }}/e2e
+            !${{ runner.temp }}/e2e/upstream
+          if-no-files-found: ignore

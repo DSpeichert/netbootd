@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# End-to-end test for netbootd.
+#
+# Runs netbootd inside a throwaway network namespace (its own bridge and tap, no
+# route to the host's networks, so its DHCP server cannot reach a real LAN),
+# probes every service with checks.py, then PXE-boots a QEMU client from it all
+# the way to an Alpine Linux kernel that takes its DHCP lease from netbootd.
+#
+# Usage: test/e2e/run.sh [--no-boot] [--keep]
+#   --no-boot  skip the QEMU boot (no qemu-system-x86_64 or KVM needed)
+#   --keep     leave the work directory in place after the run
+#
+# Needs: Linux, root (re-executes itself with sudo), Go (unless NETBOOTD_BIN is
+# set), iproute2, python3, curl; for the
+# boot also qemu-system-x86_64 with its iPXE option ROMs (Debian/Ubuntu:
+# qemu-system-x86 ipxe-qemu) and ideally /dev/kvm. Downloads the Alpine netboot
+# kernel and initramfs once into $E2E_CACHE.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+NS=${E2E_NETNS:-netbootd-e2e}
+CACHE=${E2E_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/netbootd-e2e}
+ALPINE_URL=${E2E_ALPINE_URL:-https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/netboot}
+BOOT_TIMEOUT=${E2E_BOOT_TIMEOUT:-180}
+CHAIN_TIMEOUT=${E2E_CHAIN_TIMEOUT:-60}
+BOOT=1
+KEEP=0
+for arg in "$@"; do
+	case $arg in
+	--no-boot) BOOT=0 ;;
+	--keep) KEEP=1 ;;
+	*) echo "unknown argument: $arg" >&2; exit 2 ;;
+	esac
+done
+
+log() { printf '\n==> %s\n' "$*"; }
+
+# Unprivileged part: build the binary and fetch the boot images, then re-run as root.
+if [ "$(id -u)" -ne 0 ]; then
+	if [ -z "${NETBOOTD_BIN:-}" ]; then
+		log "building netbootd"
+		mkdir -p "$CACHE"
+		(cd "$REPO" && CGO_ENABLED=0 go build -o "$CACHE/netbootd" .)
+		NETBOOTD_BIN=$CACHE/netbootd
+	fi
+	if [ "$BOOT" = 1 ]; then
+		mkdir -p "$CACHE/alpine"
+		for f in vmlinuz-virt initramfs-virt; do
+			if [ ! -s "$CACHE/alpine/$f" ]; then
+				log "downloading Alpine $f"
+				curl -fsSL --retry 3 --retry-all-errors -o "$CACHE/alpine/$f.part" "$ALPINE_URL/$f"
+				mv "$CACHE/alpine/$f.part" "$CACHE/alpine/$f"
+			fi
+		done
+	fi
+	exec sudo NETBOOTD_BIN="$NETBOOTD_BIN" E2E_CACHE="$CACHE" E2E_NETNS="$NS" \
+		E2E_BOOT_TIMEOUT="$BOOT_TIMEOUT" E2E_CHAIN_TIMEOUT="$CHAIN_TIMEOUT" E2E_ALPINE_URL="$ALPINE_URL" E2E_WORKDIR="${E2E_WORKDIR:-}" bash "$HERE/run.sh" "$@"
+fi
+
+if [ -z "${NETBOOTD_BIN:-}" ]; then
+	echo "as root, set NETBOOTD_BIN or run this script as a normal user so it can build netbootd" >&2
+	exit 2
+fi
+if [ "$BOOT" = 1 ] && [ ! -s "$CACHE/alpine/initramfs-virt" ]; then
+	echo "Alpine images missing from $CACHE/alpine; run as a normal user to download them" >&2
+	exit 2
+fi
+if [ "$BOOT" = 1 ] && ! command -v qemu-system-x86_64 >/dev/null; then
+	echo "qemu-system-x86_64 not found; install it or pass --no-boot" >&2
+	exit 2
+fi
+if ip netns list | awk '{print $1}' | grep -qxF -- "$NS"; then
+	echo "network namespace $NS already exists (a previous run still going?); remove it with: ip netns del $NS" >&2
+	exit 2
+fi
+
+if [ -n "${E2E_WORKDIR:-}" ]; then
+	# A fixed place, e.g. for CI to upload after a failure. Must not exist yet.
+	mkdir "$E2E_WORKDIR"
+	WORK=$(cd "$E2E_WORKDIR" && pwd)
+else
+	WORK=$(mktemp -d /tmp/netbootd-e2e.XXXXXX)
+fi
+chmod 755 "$WORK"
+NB_PID=
+UP_PID=
+# Prints what is needed to tell why a run failed.
+diagnostics() {
+	DIAG_DONE=1
+	echo
+	echo "==> last lines of $WORK/netbootd.log:"
+	grep -v "found mount" "$WORK/netbootd.log" 2>/dev/null | tail -n 40 | cut -c1-300
+	for f in "$WORK"/*.qemu.log "$WORK"/*.serial "$WORK/upstream.log"; do
+		[ -s "$f" ] || continue
+		echo "==> last lines of $f:"
+		tail -n 15 "$f" | cut -c1-300
+	done
+}
+
+cleanup() {
+	local rc=$?
+	set +e
+	# Any non-zero exit, including one from set -e, counts as a failure.
+	if [ "$rc" -ne 0 ]; then
+		FAILED=1
+		[ -n "${DIAG_DONE:-}" ] || diagnostics
+	fi
+	[ -n "$NB_PID" ] && kill "$NB_PID" 2>/dev/null && wait "$NB_PID" 2>/dev/null
+	[ -n "$UP_PID" ] && kill "$UP_PID" 2>/dev/null && wait "$UP_PID" 2>/dev/null
+	ip netns pids "$NS" 2>/dev/null | xargs -r kill 2>/dev/null
+	ip netns del "$NS" 2>/dev/null
+	if [ "$KEEP" = 1 ] || [ "${FAILED:-0}" = 1 ]; then
+		echo "work directory kept: $WORK"
+	else
+		rm -rf "$WORK"
+	fi
+}
+trap cleanup EXIT
+
+nsx() { ip netns exec "$NS" "$@"; }
+
+log "creating network namespace $NS"
+ip netns add "$NS"
+ip -n "$NS" link set lo up
+ip -n "$NS" link add br0 type bridge
+ip -n "$NS" addr add 10.99.0.1/24 dev br0
+# Second address on the bridge: source address of the "probe" manifest's requests.
+ip -n "$NS" addr add 10.99.0.50/24 dev br0
+ip -n "$NS" tuntap add dev tap0 mode tap
+ip -n "$NS" link set tap0 master br0
+ip -n "$NS" link set tap0 up
+ip -n "$NS" link set br0 up
+
+log "preparing $WORK"
+mkdir -p "$WORK/files/sub" "$WORK/upstream"
+echo "E2E payload from localDir" >"$WORK/files/payload.txt"
+echo "nested file" >"$WORK/files/sub/nested.txt"
+echo "SECRET outside the mount" >"$WORK/secret.txt"
+head -c 3000 /dev/urandom >"$WORK/files/big.bin"
+echo "E2E upstream file" >"$WORK/upstream/hello.txt"
+if [ "$BOOT" = 1 ]; then
+	ln -s "$CACHE/alpine" "$WORK/upstream/alpine"
+fi
+cp -r "$HERE/manifests" "$WORK/manifests"
+cp "$HERE/netbootd.yml" "$WORK/netbootd.yml"
+
+# Local stand-in for an HTTP upstream, so proxy mounts are tested without internet access.
+ip netns exec "$NS" python3 -I -m http.server --bind 10.99.0.1 9000 --directory "$WORK/upstream" >"$WORK/upstream.log" 2>&1 &
+UP_PID=$!
+wait_listening() { # wait_listening <port> <pid> <name>
+	for _ in $(seq 1 50); do
+		if nsx python3 -I -c "import socket; socket.create_connection(('10.99.0.1', $1), 0.2)" 2>/dev/null; then
+			return 0
+		fi
+		if ! kill -0 "$2" 2>/dev/null; then
+			echo "$3 exited during startup" >&2
+			FAILED=1
+			exit 1
+		fi
+		sleep 0.2
+	done
+	echo "$3 did not start listening on port $1" >&2
+	FAILED=1
+	exit 1
+}
+wait_listening 9000 "$UP_PID" "upstream HTTP server"
+
+# Background jobs run "ip netns exec" directly (never through a shell function),
+# so that $! is the PID of the program itself: ip execs it in the namespace.
+start_netbootd() {
+	ip netns exec "$NS" "$NETBOOTD_BIN" --config "$WORK/netbootd.yml" --trace --no-color --disable-journal-logger \
+		server -i br0 -a 10.99.0.1 --root "$WORK" --store-backend sqlite --sqlite-path "$WORK/manifests.sqlite3" \
+		"$@" >>"$WORK/netbootd.log" 2>&1 &
+	NB_PID=$!
+	# netbootd binds the API port last, after DHCP, TFTP, HTTP and syslog.
+	wait_listening 8081 "$NB_PID" netbootd
+}
+
+stop_netbootd() {
+	if ! kill "$NB_PID" 2>/dev/null; then
+		echo "netbootd died during the checks" >&2
+		FAILED=1
+		exit 1
+	fi
+	wait "$NB_PID" 2>/dev/null || true
+	NB_PID=
+	if ip netns pids "$NS" | xargs -r ps -o comm= -p | grep -qx "$(basename "$NETBOOTD_BIN" | cut -c1-15)"; then
+		echo "netbootd is still running after stop" >&2
+		FAILED=1
+		exit 1
+	fi
+}
+
+checks() {
+	if ! nsx env E2E_WORK="$WORK" E2E_REPO="$REPO" python3 -I "$HERE/checks.py" "$@"; then
+		FAILED=1
+	fi
+}
+
+log "starting netbootd (importing $WORK/manifests)"
+start_netbootd -m "$WORK/manifests"
+checks services
+
+log "restarting netbootd without -m (store must keep the manifests)"
+stop_netbootd
+start_netbootd
+checks persistence
+
+if [ "$BOOT" = 1 ]; then
+	ACCEL=(-accel tcg)
+	if [ -w /dev/kvm ]; then
+		ACCEL=(-enable-kvm -cpu host)
+	else
+		echo "warning: /dev/kvm not usable, booting with TCG (slow)" >&2
+	fi
+	boot() { # boot <name> <seconds> <file> <regex in file that ends the boot early>
+		local name=$1 secs=$2 file=$3 until=$4 qpid
+		: >"$WORK/$name.serial"
+		ip netns exec "$NS" qemu-system-x86_64 "${ACCEL[@]}" -m 512 -smp 1 -display none -monitor none \
+			-serial "file:$WORK/$name.serial" -no-reboot -boot n \
+			-netdev tap,id=n0,ifname=tap0,script=no,downscript=no \
+			-device virtio-net-pci,netdev=n0,mac=52:54:00:00:00:01 >"$WORK/$name.qemu.log" 2>&1 &
+		qpid=$!
+		for _ in $(seq 1 "$secs"); do
+			if grep -aqE "$until" "$file"; then break; fi
+			if ! kill -0 "$qpid" 2>/dev/null; then break; fi
+			sleep 1
+		done
+		kill "$qpid" 2>/dev/null || true
+		wait "$qpid" 2>/dev/null || true
+	}
+
+	log "booting client1: QEMU iPXE -> bundled undionly.kpxe -> boot.ipxe again (up to ${CHAIN_TIMEOUT}s)"
+	checks mark chain
+	boot chain "$CHAIN_TIMEOUT" "$WORK/netbootd.log" 'path=/beacon/chained'
+	checks chain
+
+	log "booting client1: QEMU iPXE -> boot.ipxe -> Alpine (up to ${BOOT_TIMEOUT}s)"
+	checks mark boot
+	boot boot "$BOOT_TIMEOUT" "$WORK/boot.serial" 'udhcpc: lease of'
+	checks boot
+
+	log "booting client1 with boot suspended (must not get a boot file)"
+	checks mark suspended
+	boot suspended 30 "$WORK/suspended.serial" 'udhcpc: lease of'
+	checks suspended
+fi
+
+if [ "${FAILED:-0}" = 1 ]; then
+	log "FAILED"
+	diagnostics
+	exit 1
+fi
+log "all end-to-end checks passed"

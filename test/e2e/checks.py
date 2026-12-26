@@ -1,0 +1,337 @@
+"""Assertions for the netbootd end-to-end test; run by run.sh inside the test namespace.
+
+Usage: checks.py services | persistence | mark <name> | chain | boot | suspended
+
+Standard library only. Talks to netbootd at 10.99.0.1 and sends "probe" traffic
+from 10.99.0.50 (the probe manifest's address). E2E_WORK is the run's work
+directory, E2E_REPO the repository root.
+"""
+
+import http.client
+import json
+import os
+import random
+import re
+import socket
+import struct
+import sys
+import time
+
+SERVER = "10.99.0.1"
+PROBE = "10.99.0.50"
+CLIENT_IP = "10.99.0.101"
+CLIENT_MAC = bytes.fromhex("525400000001")
+HTTP_PORT, API_PORT, SYSLOG_PORT = 8080, 8081, 514
+AUTH = {"Authorization": "Bearer e2e-secret"}
+WORK = os.environ["E2E_WORK"]
+REPO = os.environ["E2E_REPO"]
+
+failures = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok or not detail else f"  -- {detail}"))
+    if not ok:
+        failures.append(name)
+
+
+def req(method, port, path, src=None, headers=None, body=None):
+    """Returns (status, headers, body bytes)."""
+    conn = http.client.HTTPConnection(SERVER, port, timeout=10, source_address=(src, 0) if src else None)
+    conn.request(method, path, body=body, headers=headers or {})
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp.status, resp.headers, data
+
+
+def tftp_get(filename, src=PROBE):
+    """Minimal RFC 1350 read request in octet mode. Returns bytes, or raises on a TFTP error."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind((src, 0))
+    s.settimeout(5)
+    s.sendto(b"\x00\x01" + filename.encode() + b"\x00octet\x00", (SERVER, 69))
+    out, expected = b"", 1
+    while True:
+        pkt, peer = s.recvfrom(4 + 65536)
+        op = struct.unpack("!H", pkt[:2])[0]
+        if op == 5:
+            raise RuntimeError("TFTP error %d: %s" % (struct.unpack("!H", pkt[2:4])[0], pkt[4:].rstrip(b"\0").decode()))
+        block = struct.unpack("!H", pkt[2:4])[0]
+        if op == 3 and block == expected:
+            out += pkt[4:]
+            s.sendto(b"\x00\x04" + pkt[2:4], peer)
+            expected = (expected + 1) & 0xFFFF
+            if len(pkt) - 4 < 512:
+                return out
+
+
+TFTP_TIMEOUT = "timeout: no ERROR packet"
+
+
+def tftp_error(filename, src=PROBE):
+    """The TFTP ERROR packet's text, None if the transfer succeeded, or TFTP_TIMEOUT."""
+    try:
+        tftp_get(filename, src)
+        return None
+    except RuntimeError as e:
+        return str(e)
+    except socket.timeout:
+        return TFTP_TIMEOUT
+
+
+def refused(err):
+    """A negative TFTP check passes only on an ERROR packet, not on silence."""
+    return err not in (None, TFTP_TIMEOUT)
+
+
+def dhcp_discover(vendor, userclass=None, arch=None):
+    """Broadcasts a DISCOVER for the client's MAC on br0; returns (yiaddr, options dict) or None."""
+    xid = random.randint(0, 2**32 - 1)
+    pkt = struct.pack("!BBBBIHH4s4s4s4s16s64s128s", 1, 1, 6, 0, xid, 0, 0x8000,
+                      b"\0" * 4, b"\0" * 4, b"\0" * 4, b"\0" * 4, CLIENT_MAC + b"\0" * 10, b"\0" * 64, b"\0" * 128)
+    opts = b"\x63\x82\x53\x63" + b"\x35\x01\x01" + b"\x37\x05\x01\x03\x0c\x42\x43"
+    opts += bytes([60, len(vendor)]) + vendor.encode()
+    if arch is not None:
+        opts += b"\x5d\x02" + struct.pack("!H", arch)
+    if userclass:
+        opts += bytes([77, len(userclass)]) + userclass.encode()
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"br0")
+    s.bind(("0.0.0.0", 68))
+    s.settimeout(3)
+    try:
+        s.sendto(pkt + opts + b"\xff", ("255.255.255.255", 67))
+        while True:
+            b, _ = s.recvfrom(2048)
+            if struct.unpack("!I", b[4:8])[0] == xid:
+                break
+    except socket.timeout:
+        return None
+    finally:
+        s.close()
+    o, i = {}, 240
+    while i < len(b) and b[i] != 255:
+        if b[i] == 0:
+            i += 1
+            continue
+        o[b[i]] = b[i + 2:i + 2 + b[i + 1]]
+        i += 2 + b[i + 1]
+    return socket.inet_ntoa(b[16:20]), o
+
+
+def log_text():
+    with open(os.path.join(WORK, "netbootd.log"), errors="replace") as f:
+        return f.read()
+
+
+def log_since(name):
+    """netbootd log lines written after `mark <name>`."""
+    with open(os.path.join(WORK, f"mark.{name}")) as f:
+        offset = int(f.read())
+    return log_text()[offset:]
+
+
+def get_manifest(mid):
+    status, _, body = req("GET", API_PORT, f"/api/manifests/{mid}", headers={**AUTH, "Accept": "application/json"})
+    return status, (json.loads(body) if status == 200 else None)
+
+
+def services():
+    print("# HTTP")
+    st, _, body = req("GET", HTTP_PORT, "/hello.txt", src=PROBE)
+    check("content mount renders the template", st == 200 and body == b"hello probe from 10.99.0.1 to 10.99.0.50\n", (st, body))
+    st, _, body = req("GET", HTTP_PORT, "/files/payload.txt", src=PROBE)
+    check("localDir file", st == 200 and body == b"E2E payload from localDir\n", (st, body))
+    st, _, body = req("GET", HTTP_PORT, "/files/sub/nested.txt", src=PROBE)
+    check("localDir nested file", st == 200 and body == b"nested file\n", (st, body))
+    # secret.txt is next to the mount's directory (files/), one level up.
+    for path in ("/files/../secret.txt", "/files/..%2fsecret.txt", "/files/%2e%2e/secret.txt", "/files/sub/../../secret.txt"):
+        st, _, body = req("GET", HTTP_PORT, path, src=PROBE)
+        check(f"no path traversal via {path}", st != 200 and b"SECRET" not in body, (st, body[:80]))
+    st, _, _ = req("POST", HTTP_PORT, "/hello.txt", src=PROBE)
+    check("non-GET is 405", st == 405, st)
+    st, _, _ = req("GET", HTTP_PORT, "/hello.txt")
+    check("unknown client is 404", st == 404, st)
+    st, _, _ = req("GET", HTTP_PORT, "/nope", src=PROBE)
+    check("path without a mount is 404", st == 404, st)
+    st, _, body = req("GET", HTTP_PORT, "/up/hello.txt", src=PROBE)
+    check("proxy mount with appendSuffix", st == 200 and body == b"E2E upstream file\n", (st, body))
+    st, _, body = req("GET", HTTP_PORT, f"/boot.ipxe?spoof={CLIENT_IP}")
+    check("spoof selects another manifest", st == 200 and body.startswith(b"#!ipxe"), (st, body[:40]))
+    for name in ("ipxe.efi", "undionly.kpxe", "ipxe_arm64.efi"):
+        st, _, body = req("GET", HTTP_PORT, f"/{name}?spoof={CLIENT_IP}")
+        with open(os.path.join(REPO, "static", name), "rb") as f:
+            want = f.read()
+        check(f"bundled {name} over HTTP", st == 200 and body == want, (st, len(body), len(want)))
+
+    print("# TFTP")
+    try:
+        check("content mount", tftp_get("hello.txt") == b"hello probe from 10.99.0.1 to 10.99.0.50\n")
+        check("localDir nested file", tftp_get("files/sub/nested.txt") == b"nested file\n")
+        check("proxy mount with appendSuffix", tftp_get("up/hello.txt") == b"E2E upstream file\n")
+        small = tftp_get("files/payload.txt")
+        check("localDir file", small == b"E2E payload from localDir\n", small)
+        with open(os.path.join(WORK, "files", "big.bin"), "rb") as f:
+            want = f.read()
+        check("multi-block transfer (3000 bytes)", tftp_get("files/big.bin") == want)
+    except (RuntimeError, socket.timeout) as e:
+        check("TFTP transfers", False, e)
+    for path in ("files/../secret.txt", "files/sub/../../secret.txt"):
+        err = tftp_error(path)
+        check(f"no path traversal via {path}", refused(err), err)
+    err = tftp_error("undionly.kpxe")
+    check("bundled iPXE not served when ipxe: false", refused(err), err)
+    err = tftp_error("hello.txt", src=SERVER)
+    check("unknown client gets an error", refused(err), err)
+
+    print("# API")
+    st, _, _ = req("GET", API_PORT, "/api/manifests")
+    check("manifests need authorization", st == 403, st)
+    st, hdr, body = req("GET", API_PORT, "/api/manifests", headers={**AUTH, "Accept": "application/json"})
+    check("list manifests (json)", st == 200 and sorted(json.loads(body)) == ["client1", "probe"], (st, body[:80]))
+    check("json Content-Type", hdr.get("Content-Type") == "application/json", hdr.get("Content-Type"))
+    st, hdr, body = req("GET", API_PORT, "/api/manifests/client1", headers=AUTH)
+    check("get manifest (yaml)", st == 200 and b"ipv4: 10.99.0.101/24" in body and hdr.get("Content-Type") == "text/yaml", (st, body[:80]))
+    st, _, _ = req("GET", API_PORT, "/api/manifests/nope", headers=AUTH)
+    check("missing manifest is 404", st == 404, st)
+    st, _, body = req("PUT", API_PORT, "/api/manifests/bad", headers=AUTH, body=b"id: bad\n")
+    check("invalid manifest is 400", st == 400, (st, body))
+    temp = {"id": "temp", "ipv4": "10.99.0.77/24", "mac": ["52:54:00:00:00:77"]}
+    st, _, body = req("PUT", API_PORT, "/api/manifests/temp", headers={**AUTH, "Content-Type": "application/json"}, body=json.dumps(temp))
+    check("put manifest (json)", st == 201, (st, body))
+    st, m = get_manifest("client1")
+    st2, _, body = req("PUT", API_PORT, "/api/manifests/client1", headers={**AUTH, "Content-Type": "application/json"}, body=json.dumps(m))
+    check("manifest round-trips through json", st == 200 and st2 == 201, (st, st2, body))
+    st, m2 = get_manifest("client1")
+    check("round-tripped manifest unchanged", m2 == m)
+    temp2 = {"id": "temp2", "ipv4": "10.99.0.78/24", "mac": ["52:54:00:00:00:78"]}
+    req("PUT", API_PORT, "/api/manifests/temp2", headers={**AUTH, "Content-Type": "application/json"}, body=json.dumps(temp2))
+    st, _, _ = req("DELETE", API_PORT, "/api/manifests/temp2", headers=AUTH)
+    st2, _ = get_manifest("temp2")
+    check("delete manifest", st == 204 and st2 == 404, (st, st2))
+
+    st, hdr, body = req("GET", API_PORT, "/api/self/manifest", src=PROBE, headers={"Accept": "application/json"})
+    check("self/manifest by source IP, no auth", st == 200 and json.loads(body).get("ID") == "probe", (st, body[:80]))
+    st, _, _ = req("GET", API_PORT, f"/api/self/manifest?spoof={CLIENT_IP}")
+    check("self/manifest spoof needs authorization", st == 403, st)
+    st, _, body = req("GET", API_PORT, f"/api/self/manifest?spoof={CLIENT_IP}", headers=AUTH)
+    check("self/manifest spoof with authorization", st == 200 and b"id: client1" in body, st)
+    st, _, _ = req("POST", API_PORT, "/api/self/suspend-boot", src=PROBE)
+    _, m = get_manifest("probe")
+    st2, _, _ = req("POST", API_PORT, "/api/self/unsuspend-boot", src=PROBE)
+    _, m2 = get_manifest("probe")
+    check("self suspend/unsuspend", st == 200 and st2 == 200 and m is not None and m2 is not None
+          and m["Suspended"] and not m2["Suspended"], (st, st2))
+
+    print("# DHCP")
+    cases = [("BIOS PXE", "PXEClient:Arch:00000:UNDI:002001", None, 0, "undionly.kpxe"),
+             ("UEFI x64 PXE", "PXEClient:Arch:00007:UNDI:003000", None, 7, "ipxe.efi"),
+             ("UEFI ARM64 PXE", "PXEClient:Arch:00011:UNDI:003000", None, 11, "ipxe_arm64.efi"),
+             ("iPXE", "PXEClient:Arch:00007:UNDI:003000", "iPXE", 7, "boot.ipxe")]
+    for name, vendor, uc, arch, bootfile in cases:
+        r = dhcp_discover(vendor, uc, arch)
+        if r is None:
+            check(f"{name} gets an offer", False, "no reply")
+            continue
+        yiaddr, o = r
+        check(f"{name} offer: address and boot file",
+              yiaddr == CLIENT_IP and o.get(67, b"").rstrip(b"\0") == bootfile.encode() and o.get(54) == socket.inet_aton(SERVER),
+              (yiaddr, o.get(67), o.get(54)))
+        if uc == "iPXE":
+            check("iPXE offer carries ipxe.no-pxedhcp (175.176=1)", o.get(175) == bytes([176, 1, 1]), o.get(175))
+            check("iPXE offer: hostname and next-server", o.get(12) == b"e2e-client" and o.get(66, b"").rstrip(b"\0") == SERVER.encode(),
+                  (o.get(12), o.get(66)))
+
+    print("# Syslog")
+    tag = "E2E-%d" % random.randint(0, 1 << 30)
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind((PROBE, 0))
+    u.sendto(f"<13>Dec 25 12:00:00 probe e2e: {tag}-UDP".encode(), (SERVER, SYSLOG_PORT))
+    t = socket.create_connection((SERVER, SYSLOG_PORT), timeout=5, source_address=(PROBE, 0))
+    t.sendall(f"<13>Dec 25 12:00:00 probe e2e: {tag}-TCP\n".encode())
+    t.close()
+    deadline = time.time() + 5
+    while time.time() < deadline and not (f"{tag}-UDP" in log_text() and f"{tag}-TCP" in log_text()):
+        time.sleep(0.2)
+    check("syslog over UDP", f"{tag}-UDP" in log_text())
+    check("syslog over TCP", f"{tag}-TCP" in log_text())
+
+
+def persistence():
+    st, _, body = req("GET", API_PORT, "/api/manifests", headers={**AUTH, "Accept": "application/json"})
+    ids = sorted(json.loads(body)) if st == 200 else None
+    check("sqlite store kept manifests across a restart", ids == ["client1", "probe", "temp"], ids)
+    st, _, body = req("GET", HTTP_PORT, "/hello.txt", src=PROBE)
+    check("restored manifest serves content", st == 200 and body.startswith(b"hello probe"), (st, body))
+
+
+def set_stage(stage):
+    """Switches client1's boot script (vars.stage) through the API."""
+    st, m = get_manifest("client1")
+    m["Vars"]["stage"] = stage
+    st2, _, body = req("PUT", API_PORT, "/api/manifests/client1", headers={**AUTH, "Content-Type": "application/json"},
+                       body=json.dumps(m))
+    check(f"switch client1 to stage {stage} (PUT)", st == 200 and st2 == 201, (st, st2, body))
+
+
+def mark(name):
+    with open(os.path.join(WORK, f"mark.{name}"), "w") as f:
+        f.write(str(len(log_text())))
+    if name == "chain":
+        set_stage("chain")
+    elif name == "boot":
+        set_stage("kernel")
+    if name == "suspended":
+        st, _, _ = req("POST", API_PORT, f"/api/self/suspend-boot?spoof={CLIENT_IP}", headers=AUTH)
+        check("suspend client1 (spoofed, authorized)", st == 200, st)
+
+
+def serial(name):
+    with open(os.path.join(WORK, f"{name}.serial"), errors="replace") as f:
+        return f.read()
+
+
+def chain():
+    log = log_since("chain")
+    size = os.path.getsize(os.path.join(REPO, "static", "undionly.kpxe"))
+    sent = [l for l in log.splitlines() if re.search(r"transfer finished .*client=10\.99\.0\.101.*path=undionly\.kpxe", l)]
+    check("TFTP: bundled undionly.kpxe sent to the client, complete",
+          any("error=" not in l and re.search(rf"\bsent={size}\b", l) for l in sent), sent)
+    m = re.search(r"path=/beacon/chained\?chip=(\S*)", log)
+    check("bundled undionly.kpxe ran: fetched the script again and reported back",
+          m is not None and m.group(1) not in ("", "virtio-net"), m.group(0) if m else None)
+
+
+def boot():
+    log, con = log_since("boot"), serial("boot")
+    check("HTTP: boot script rendered for the client (beacon)",
+          "/beacon/script?id=client1&ip=10.99.0.101&host=E2E-CLIENT&var=hello-from-vars" in log)
+    check("HTTP: localDir file fetched by iPXE", re.search(r"client=10\.99\.0\.101.*path=/files/payload\.txt", log) is not None)
+    check("HTTP: kernel and initramfs requested through the proxy mount",
+          "path=/alpine/vmlinuz-virt" in log and "path=/alpine/initramfs-virt" in log)
+    check("kernel booted with the manifest's command line", "E2E_MARKER=netbootd" in con)
+    check("Alpine took its DHCP lease from netbootd", f"udhcpc: lease of {CLIENT_IP} obtained from {SERVER}" in con,
+          con.strip().splitlines()[-1:] if con.strip() else "empty serial log")
+
+
+def suspended():
+    log = log_since("suspended")
+    st, _, _ = req("POST", API_PORT, f"/api/self/unsuspend-boot?spoof={CLIENT_IP}", headers=AUTH)
+    # The client only sends a REQUEST after it accepted netbootd's OFFER.
+    check("suspended client still gets a DHCP offer", "Message Type: REQUEST" in log)
+    check("suspended client fetched nothing", re.search(r"client=10\.99\.0\.101 .*path=", log) is None)
+    check("unsuspend client1", st == 200, st)
+
+
+if __name__ == "__main__":
+    phase = sys.argv[1]
+    if phase == "mark":
+        mark(sys.argv[2])
+    else:
+        {"services": services, "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
+    if failures:
+        print(f"{len(failures)} check(s) failed in phase {phase}")
+        sys.exit(1)

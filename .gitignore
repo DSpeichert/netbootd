@@ -1,2 +1,4 @@
 .idea/
 netbootd
+__pycache__/
+*.pyc

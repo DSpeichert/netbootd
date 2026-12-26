@@ -1,0 +1,46 @@
+# The QEMU client booted by run.sh (MAC of its virtio NIC).
+id: client1
+ipv4: 10.99.0.101/24
+hostname: e2e-client
+domain: test.local
+leaseDuration: 1h
+mac:
+  - 52:54:00:00:00:01
+dns: [10.99.0.1]
+router: [10.99.0.1]
+ntp: [10.99.0.1]
+ipxe: true
+bootFilename: boot.ipxe
+vars:
+  greeting: hello-from-vars
+  # run.sh switches this through the API between its two boots.
+  stage: kernel
+mounts:
+  # stage "chain": QEMU's own iPXE (driver "virtio-net") chains into
+  # netbootd's bundled undionly.kpxe, which re-DHCPs, fetches this script
+  # again and reports back with a beacon request, then stops. (Booting a
+  # kernel through undionly.kpxe under QEMU's iPXE ROM hangs now and then,
+  # before the kernel starts, so the kernel is booted by QEMU's iPXE.)
+  # stage "kernel": boot Alpine. The beacon requests let checks.py see how
+  # far iPXE got (iPXE prints only to the VGA console).
+  - path: /boot.ipxe
+    content: |
+      #!ipxe
+      {{- if eq .Manifest.Vars.stage "chain" }}
+      iseq ${net0/chip} virtio-net && chain tftp://${next-server}/undionly.kpxe ||
+      imgfetch {{ .HttpBaseUrl }}/beacon/chained?chip=${net0/chip} ||
+      {{- else }}
+      imgfetch {{ .HttpBaseUrl }}/beacon/script?id={{ .Manifest.ID }}&ip={{ .Manifest.IPv4.IP }}&host={{ .Manifest.Hostname | upper }}&var={{ .Manifest.Vars.greeting }} ||
+      imgfetch {{ .HttpBaseUrl }}/files/payload.txt && imgfree payload.txt ||
+      kernel {{ .HttpBaseUrl }}/alpine/vmlinuz-virt console=ttyS0 ip=dhcp E2E_MARKER=netbootd
+      initrd {{ .HttpBaseUrl }}/alpine/initramfs-virt
+      boot
+      {{- end }}
+  - path: /alpine
+    pathIsPrefix: true
+    proxy: http://10.99.0.1:9000/alpine/
+    appendSuffix: true
+  - path: /files
+    pathIsPrefix: true
+    localDir: files
+    appendSuffix: true

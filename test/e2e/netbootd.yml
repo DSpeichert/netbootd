@@ -1,0 +1,5 @@
+api:
+  port: 8081
+  authorization: Bearer e2e-secret
+http:
+  port: 8080
