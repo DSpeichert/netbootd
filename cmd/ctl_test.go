@@ -86,20 +86,25 @@ func TestCtlIgnoresWritableConfig(t *testing.T) {
 		viper.Reset()
 	})
 	config.SearchPaths = []string{dir}
-	for _, args := range [][]string{{"server", "--help"}, {"ctl", "status", "-o", "bogus"}} {
-		viper.Reset()
-		config.Unreadable, config.ReadErr = nil, nil
-		os.Args = append([]string{"netbootd"}, args...)
-		rootCmd.SetArgs(args)
-		rootCmd.SetOut(io.Discard)
-		rootCmd.Execute()
-		if args[0] == "ctl" {
-			if !config.Strict || config.Unreadable == nil || viper.GetString("ctl.url") != "" {
-				t.Errorf("ctl read a world-writable netbootd.yml: Strict %v, Unreadable %v, ctl.url %q",
-					config.Strict, config.Unreadable, viper.GetString("ctl.url"))
-			}
-		} else if config.Strict {
-			t.Error("server run strictly")
-		}
+	// Through the command, as run.
+	args := []string{"ctl", "status", "-o", "bogus"}
+	os.Args = append([]string{"netbootd"}, args...)
+	rootCmd.SetArgs(args)
+	rootCmd.SetOut(io.Discard)
+	rootCmd.Execute()
+	if !config.Strict || config.Unreadable == nil || viper.GetString("ctl.url") != "" {
+		t.Errorf("ctl read a world-writable netbootd.yml: Strict %v, Unreadable %v, ctl.url %q",
+			config.Strict, config.Unreadable, viper.GetString("ctl.url"))
+	}
+
+	// The server reads it as found (running it is not an option here: the
+	// hook cobra runs is called directly). Strict is set first, so a hook
+	// that did not set it would show.
+	viper.Reset()
+	config.Strict, config.Unreadable, config.ReadErr = true, nil, nil
+	os.Args = []string{"netbootd", "server", "-m", "./examples/"}
+	initConfig()
+	if config.Strict || viper.GetString("ctl.url") != "http://planted:1" {
+		t.Errorf("server: Strict %v, ctl.url %q", config.Strict, viper.GetString("ctl.url"))
 	}
 }

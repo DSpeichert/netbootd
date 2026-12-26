@@ -101,7 +101,7 @@ func TestSteadyReaderNotDropped(t *testing.T) {
 		t.Fatalf("got %d bytes in %v, want at least %d", n, took, size)
 	}
 	if took < 3*srv.writeTimeout {
-		t.Logf("transfer took only %v: too fast to test the per-write deadline", took)
+		t.Skipf("transfer took only %v: too fast to test the per-write deadline", took)
 	}
 }
 
@@ -276,5 +276,28 @@ func TestProxyUpgrade(t *testing.T) {
 	io.WriteString(c, "hi\n")
 	if line, err := r.ReadString('\n'); err != nil || line != "echo hi\n" {
 		t.Fatalf("after upgrade: %q %v", line, err)
+	}
+}
+
+// A 103 relayed from an upstream that took longer than the write timeout
+// still reaches the client, and so does the response after it.
+func TestEarlyHintsAfterSlowUpstream(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(600 * time.Millisecond)
+		w.Header().Set("Link", "</x>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		io.WriteString(w, "body")
+	}))
+	defer up.Close()
+	srv, _ := newTestServer(t, up.URL+"/")
+	srv.writeTimeout = 300 * time.Millisecond
+	addr := serveReal(t, srv)
+	resp, err := http.Get("http://" + addr + "/up/x?spoof=10.0.0.5")
+	if err != nil {
+		t.Fatalf("lost the response after a 103: %v", err)
+	}
+	defer resp.Body.Close()
+	if b, _ := io.ReadAll(resp.Body); resp.StatusCode != 200 || string(b) != "body" {
+		t.Fatalf("got %d %q", resp.StatusCode, b)
 	}
 }

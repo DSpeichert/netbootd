@@ -263,6 +263,9 @@ func (s *statusRecorder) WriteHeader(code int) {
 	if s.code == 0 && code >= 200 {
 		s.code = code
 	}
+	// net/http writes a 1xx (103 Early Hints relayed from an upstream)
+	// at once, possibly long after the request came in.
+	s.extendDeadline()
 	s.ResponseWriter.WriteHeader(code)
 }
 
