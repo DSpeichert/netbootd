@@ -39,10 +39,10 @@ const (
 	// writeTimeout is how long one write to a client may block: a client
 	// that stops reading is dropped then.
 	writeTimeout = 30 * time.Second
-	// maxConns bounds open connections, and maxConnsPerIP those from one
+	// DefaultMaxConns bounds open connections, and DefaultMaxConnsPerIP those from one
 	// address; connections over either are closed at once.
-	maxConns      = 512
-	maxConnsPerIP = 32
+	DefaultMaxConns      = 512
+	DefaultMaxConnsPerIP = 32
 )
 
 func NewServer(store store.Store, rootPath string, hints config.ServerHints) (server *Server, err error) {
@@ -65,7 +65,7 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 			MaxIdleConns:          16,
 		},
 		proxyIdle: 30 * time.Second,
-		limits:    limits{total: maxConns, perIP: maxConnsPerIP},
+		limits:    limits{total: DefaultMaxConns, perIP: DefaultMaxConnsPerIP},
 		logger:    log.With().Str("service", "http").Logger(),
 		store:     store,
 		rootPath:  rootPath,
@@ -86,4 +86,15 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 
 func (server *Server) Serve(l net.Listener) error {
 	return server.httpServer.Serve(server.limits.listener(l))
+}
+
+// SetLimits sets the caps on open connections, in total and per client IP
+// (values below 1 keep the current ones). Call it before Serve.
+func (server *Server) SetLimits(total, perIP int) {
+	if total > 0 {
+		server.limits.total = total
+	}
+	if perIP > 0 {
+		server.limits.perIP = perIP
+	}
 }

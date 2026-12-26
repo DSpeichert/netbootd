@@ -1,8 +1,12 @@
 package cmd
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/DSpeichert/netbootd/config"
 	"github.com/spf13/viper"
 )
 
@@ -62,6 +66,40 @@ func TestClientCommand(t *testing.T) {
 	} {
 		if got := clientCommand(tc.args); got != tc.want {
 			t.Errorf("clientCommand(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
+// ctl reads the config strictly: a netbootd.yml others may write is ignored
+// (checked before ctl does anything: the bad -o stops it before any request).
+func TestCtlIgnoresWritableConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "netbootd.yml")
+	os.WriteFile(path, []byte("ctl:\n  url: http://planted:1\n"), 0o644)
+	os.Chmod(path, 0o666)
+	saved, savedArgs := config.SearchPaths, os.Args
+	t.Cleanup(func() {
+		config.SearchPaths, os.Args = saved, savedArgs
+		config.Strict, config.Unreadable, config.ReadErr = false, nil, nil
+		ctlOutput = ""
+		rootCmd.SetArgs(nil)
+		viper.Reset()
+	})
+	config.SearchPaths = []string{dir}
+	for _, args := range [][]string{{"server", "--help"}, {"ctl", "status", "-o", "bogus"}} {
+		viper.Reset()
+		config.Unreadable, config.ReadErr = nil, nil
+		os.Args = append([]string{"netbootd"}, args...)
+		rootCmd.SetArgs(args)
+		rootCmd.SetOut(io.Discard)
+		rootCmd.Execute()
+		if args[0] == "ctl" {
+			if !config.Strict || config.Unreadable == nil || viper.GetString("ctl.url") != "" {
+				t.Errorf("ctl read a world-writable netbootd.yml: Strict %v, Unreadable %v, ctl.url %q",
+					config.Strict, config.Unreadable, viper.GetString("ctl.url"))
+			}
+		} else if config.Strict {
+			t.Error("server run strictly")
 		}
 	}
 }

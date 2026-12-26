@@ -57,7 +57,13 @@ Limits, so that no client (all of these are unauthenticated) can tie the server 
 * HTTP: at most 512 connections, 32 per client address (more are closed at once, logged at most every 10 s). A
   client that stops reading is dropped after 30 s; one that keeps reading may take as long as it needs. Request
   headers must arrive within 10 s. A proxy mount's upstream has the same limits as for TFTP: 10 s to connect, 15 s
-  to send its headers, and a request ends when its body sends nothing for 30 s.
+  to send its headers, and a request ends when its body sends nothing for 30 s. A connection upgraded through a
+  proxy mount (101 Switching Protocols) has no time limit; only the connection caps bound it.
+
+The caps can be changed in netbootd.yml: `tftp.maxTransfers`, `tftp.maxTransfersPerIP`, `http.maxConns`,
+`http.maxConnsPerIP`, `syslog.maxConns` and `syslog.maxConnsPerIP` (see the sample `netbootd.yml`). Raise the TFTP ones
+for many machines booting at once over plain TFTP, since PXE ROMs usually do not retry after `server busy`, and the
+HTTP per-address one for clients behind one NAT address.
 
 ### Boot files by client
 
@@ -98,7 +104,7 @@ netbootd includes a syslog server to allow collecting and displaying a machine's
 Messages from the address of a manifest are kept with that manifest's events and can be read over the API
 (`GET /api/manifests/{id}/logs`). It takes RFC 3164 and RFC 5424 messages over UDP and TCP (one per line, or with
 RFC 6587 octet counting, up to 64 KiB). TCP connections are closed after an hour without a message, and limited to
-256 at a time, 8 per client address.
+256 at a time, 8 per client address (`syslog.maxConns`, `syslog.maxConnsPerIP`).
 
 ## Events
 

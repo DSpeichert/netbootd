@@ -67,11 +67,13 @@ func TestSlowReaderDropped(t *testing.T) {
 	waitConns(t, srv, 0)
 }
 
-// A client that keeps reading is not cut off, however long it takes.
+// A client that keeps reading is not cut off, however long it takes: its
+// small receive buffer makes each of the server's writes block, for longer in
+// total than the write timeout.
 func TestSteadyReaderNotDropped(t *testing.T) {
 	srv, _ := newTestServer(t, "http://127.0.0.1:1")
-	srv.writeTimeout = 300 * time.Millisecond
-	size := 8 << 20
+	srv.writeTimeout = 1500 * time.Millisecond
+	size := 24 << 20
 	if err := os.WriteFile(filepath.Join(srv.rootPath, "files", "big.img"), make([]byte, size), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -81,21 +83,25 @@ func TestSteadyReaderNotDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	c.(*net.TCPConn).SetReadBuffer(4096)
 	io.WriteString(c, "GET /files/big.img?spoof=10.0.0.5 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-	r := bufio.NewReader(c)
-	buf := make([]byte, 1<<20)
+	buf := make([]byte, 16<<10)
 	var n int
 	start := time.Now()
 	for {
-		k, err := r.Read(buf)
+		k, err := c.Read(buf)
 		n += k
 		if err != nil {
 			break
 		}
-		time.Sleep(50 * time.Millisecond) // slow, but steady
+		time.Sleep(time.Millisecond) // slow, but steady
 	}
+	took := time.Since(start)
 	if n < size {
-		t.Fatalf("got %d bytes in %v, want at least %d", n, time.Since(start), size)
+		t.Fatalf("got %d bytes in %v, want at least %d", n, took, size)
+	}
+	if took < 3*srv.writeTimeout {
+		t.Logf("transfer took only %v: too fast to test the per-write deadline", took)
 	}
 }
 

@@ -24,10 +24,11 @@ var defaultAddr = "0.0.0.0:514"
 const (
 	// maxMessage bounds one syslog message (a UDP datagram can't be larger).
 	maxMessage = 64 * 1024
-	// maxConns bounds concurrent TCP connections, and maxConnsPerIP those
+	// DefaultMaxConns bounds concurrent TCP connections, and
+	// DefaultMaxConnsPerIP those
 	// from one address, so that no peer can hold every file descriptor.
-	maxConns      = 256
-	maxConnsPerIP = 8
+	DefaultMaxConns      = 256
+	DefaultMaxConnsPerIP = 8
 	// idleTimeout closes a TCP connection that has sent nothing for this
 	// long. Long, as a forwarding syslog daemon may lose the first message
 	// it writes to a connection the server has closed; the connection caps
@@ -51,6 +52,8 @@ type Server struct {
 	conns map[string]int // open TCP connections by peer IP
 	total int
 
+	maxTotal, maxPerIP int
+
 	// Events, if set, records messages from known machines.
 	Events *events.Journal
 	// Metrics, if set, counts what the server does.
@@ -68,6 +71,8 @@ func NewServer(store store.Store) (server *Server, err error) {
 		store:       store,
 		conns:       map[string]int{},
 		idleTimeout: idleTimeout,
+		maxTotal:    DefaultMaxConns,
+		maxPerIP:    DefaultMaxConnsPerIP,
 		refusedLog:  ratelog.Limiter{Interval: 10 * time.Second},
 	}, nil
 }
@@ -196,7 +201,7 @@ func (server *Server) serveTCP(l net.Listener) {
 func (server *Server) acquire(ip string) bool {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	if server.total >= maxConns || server.conns[ip] >= maxConnsPerIP {
+	if server.total >= server.maxTotal || server.conns[ip] >= server.maxPerIP {
 		return false
 	}
 	server.total++
@@ -310,4 +315,15 @@ func peerIP(addr net.Addr) string {
 		return host
 	}
 	return strings.TrimSpace(s)
+}
+
+// SetLimits sets the caps on TCP connections, in total and per client IP
+// (values below 1 keep the current ones). Call it before Serve.
+func (server *Server) SetLimits(total, perIP int) {
+	if total > 0 {
+		server.maxTotal = total
+	}
+	if perIP > 0 {
+		server.maxPerIP = perIP
+	}
 }

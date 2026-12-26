@@ -71,7 +71,7 @@ func TestTransfer(t *testing.T) {
 
 func TestTransferCap(t *testing.T) {
 	s, addr := start(t, "  - path: /hello\n    content: hi\n")
-	for i := 0; i < maxTransfersPerIP; i++ {
+	for i := 0; i < DefaultMaxTransfersPerIP; i++ {
 		if !s.acquire("127.0.0.1") {
 			t.Fatal("slot refused below the cap")
 		}
@@ -90,11 +90,11 @@ func TestTransferCap(t *testing.T) {
 		s.mu.Lock()
 		n := s.transfers["127.0.0.1"]
 		s.mu.Unlock()
-		if n == maxTransfersPerIP-1 {
+		if n == DefaultMaxTransfersPerIP-1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("slots held: %d, want %d", n, maxTransfersPerIP-1)
+			t.Fatalf("slots held: %d, want %d", n, DefaultMaxTransfersPerIP-1)
 		}
 	}
 
@@ -104,8 +104,8 @@ func TestTransferCap(t *testing.T) {
 	s.mu.Lock()
 	total := s.total
 	s.mu.Unlock()
-	if total != maxTransfers {
-		t.Fatalf("total %d, want %d", total, maxTransfers)
+	if total != DefaultMaxTransfers {
+		t.Fatalf("total %d, want %d", total, DefaultMaxTransfers)
 	}
 }
 
@@ -176,7 +176,9 @@ func TestUnackedTransferReleased(t *testing.T) {
 		}
 	}
 	begin := time.Now()
-	for deadline := begin.Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	// 3 retries of 2 s plus up to 1 s backoff each: under 12 s. The
+	// library's 5 retries take over 12 s even with a 2 s timeout.
+	for deadline := begin.Add(12 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		s.mu.Lock()
 		n := s.total
 		s.mu.Unlock()
@@ -186,5 +188,17 @@ func TestUnackedTransferReleased(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("slot still held after %v", time.Since(begin))
 		}
+	}
+}
+
+func TestSetLimits(t *testing.T) {
+	s, _ := NewServer(nil, "", config.ServerHints{})
+	s.SetLimits(2, 1)
+	if !s.acquire("a") || s.acquire("a") || !s.acquire("b") || s.acquire("c") {
+		t.Fatal("limits 2 total, 1 per IP not applied")
+	}
+	s.SetLimits(0, 0) // keeps them
+	if s.maxTotal != 2 || s.maxPerIP != 1 {
+		t.Fatalf("SetLimits(0, 0) changed them: %d %d", s.maxTotal, s.maxPerIP)
 	}
 }

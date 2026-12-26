@@ -17,11 +17,12 @@ import (
 )
 
 const (
-	// maxTransfers bounds concurrent transfers, and maxTransfersPerIP those
+	// DefaultMaxTransfers bounds concurrent transfers, and
+	// DefaultMaxTransfersPerIP those
 	// to one address: each holds a UDP socket until it ends, and a client
 	// that never ACKs (any spoofed RRQ) holds it until the retries run out.
-	maxTransfers      = 128
-	maxTransfersPerIP = 8
+	DefaultMaxTransfers      = 128
+	DefaultMaxTransfersPerIP = 8
 	// A boot client on the LAN ACKs within milliseconds: give up on one
 	// after about 3 retries of 2 s (plus up to 1 s backoff each) instead of
 	// the library's 5 of 5 s.
@@ -39,6 +40,8 @@ type Server struct {
 	mu        sync.Mutex
 	transfers map[string]int // by client IP
 	total     int
+	maxTotal  int
+	maxPerIP  int
 	busyLog   ratelog.Limiter
 	// for tests
 	proxyIdle time.Duration
@@ -66,6 +69,8 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 			MaxIdleConns:          16,
 		}},
 		transfers: map[string]int{},
+		maxTotal:  DefaultMaxTransfers,
+		maxPerIP:  DefaultMaxTransfersPerIP,
 		proxyIdle: proxyIdleTimeout,
 		busyLog:   ratelog.Limiter{Interval: 10 * time.Second},
 		logger:    log.With().Str("service", "tftp").Logger(),
@@ -88,7 +93,7 @@ func (server *Server) Serve(conn *net.UDPConn) {
 func (server *Server) acquire(ip string) bool {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	if server.total >= maxTransfers || server.transfers[ip] >= maxTransfersPerIP {
+	if server.total >= server.maxTotal || server.transfers[ip] >= server.maxPerIP {
 		return false
 	}
 	server.total++
@@ -102,5 +107,16 @@ func (server *Server) release(ip string) {
 	server.total--
 	if server.transfers[ip]--; server.transfers[ip] <= 0 {
 		delete(server.transfers, ip)
+	}
+}
+
+// SetLimits sets the caps on concurrent transfers, in total and per client
+// IP (values below 1 keep the current ones). Call it before Serve.
+func (server *Server) SetLimits(total, perIP int) {
+	if total > 0 {
+		server.maxTotal = total
+	}
+	if perIP > 0 {
+		server.maxPerIP = perIP
 	}
 }

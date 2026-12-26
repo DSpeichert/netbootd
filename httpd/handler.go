@@ -152,7 +152,6 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Msg("resolved request")
 
 	rec := &statusRecorder{ResponseWriter: w, writeTimeout: h.server.writeTimeout}
-	rec.extendDeadline()
 	w = rec
 	defer func() {
 		// What is still buffered (and a chunked body's end) is written
@@ -202,7 +201,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Transport: h.server.proxyTransport,
 			// An upstream that stops sending mid-body ends the request.
 			// (Not an upgraded connection's: ReverseProxy needs its body
-			// writable, and copies it both ways itself.)
+			// writable, and copies it both ways itself. An upgraded
+			// connection has no deadline, as before: only the connection
+			// caps bound it.)
 			ModifyResponse: func(resp *http.Response) error {
 				if resp.StatusCode != http.StatusSwitchingProtocols {
 					resp.Body = idle.NewReadCloser(resp.Body, h.server.proxyIdle, cancel)
@@ -262,10 +263,6 @@ func (s *statusRecorder) WriteHeader(code int) {
 	if s.code == 0 && code >= 200 {
 		s.code = code
 	}
-	// A response with no body is written only after this, when the
-	// handler returns: the deadline set when the request came in may have
-	// passed (a slow upstream) by then.
-	s.extendDeadline()
 	s.ResponseWriter.WriteHeader(code)
 }
 

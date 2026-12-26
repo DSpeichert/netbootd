@@ -147,7 +147,7 @@ func TestServer_TCPConnectionCap(t *testing.T) {
 			c.Close()
 		}
 	}()
-	for i := 0; i < maxConnsPerIP; i++ {
+	for i := 0; i < DefaultMaxConnsPerIP; i++ {
 		c, err := net.Dial("tcp", addr)
 		if err != nil {
 			t.Fatal(err)
@@ -160,11 +160,11 @@ func TestServer_TCPConnectionCap(t *testing.T) {
 		s.mu.Lock()
 		n := s.conns["127.0.0.1"]
 		s.mu.Unlock()
-		if n == maxConnsPerIP {
+		if n == DefaultMaxConnsPerIP {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("server holds %d connections, want %d", n, maxConnsPerIP)
+			t.Fatalf("server holds %d connections, want %d", n, DefaultMaxConnsPerIP)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -185,7 +185,7 @@ func TestServer_TCPConnectionCap(t *testing.T) {
 		s.mu.Lock()
 		n := s.conns["127.0.0.1"]
 		s.mu.Unlock()
-		if n < maxConnsPerIP {
+		if n < DefaultMaxConnsPerIP {
 			break
 		}
 		if time.Now().After(deadline) {
