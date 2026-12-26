@@ -1,0 +1,16 @@
+# Settings the probe manifest inherits (it names this profile). checks.py tests
+# that its mount is served, that the probe's own mounts and vars win, and that
+# the profile cannot be deleted while the probe uses it.
+id: shared
+description: e2e profile
+pool:
+  start: 10.99.0.200/24
+  end: 10.99.0.209
+mounts:
+  - path: /shared.txt
+    content: "shared {{ .Manifest.ID }} role={{ .Manifest.Vars.role }} zone={{ .Manifest.Vars.zone }}\n"
+  - path: /hello.txt
+    content: "the probe's own /hello.txt must win over this\n"
+vars:
+  role: from-profile
+  zone: from-profile

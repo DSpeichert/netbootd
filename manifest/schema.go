@@ -82,6 +82,9 @@ type Manifest struct {
 	Mounts        []Mount
 	Suspended     bool
 	Vars          map[string]interface{}
+	// Profile names a Profile this manifest inherits unset settings from
+	// (see WithProfile).
+	Profile string `yaml:"profile"`
 }
 
 // Mount represents a path exposed via TFTP and HTTP.

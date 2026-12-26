@@ -6,6 +6,9 @@ mac:
   - 52:54:00:00:00:50
 ipxe: false
 bootFilename: hello.txt
+profile: shared
+vars:
+  zone: from-probe
 mounts:
   - path: /hello.txt
     content: "hello {{ .Manifest.Hostname }} from {{ .LocalIP }} to {{ .RemoteIP }}\n"

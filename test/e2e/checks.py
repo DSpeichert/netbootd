@@ -328,10 +328,58 @@ def services():
     check("wait: times out with an empty list", evs == [] and 0.9 < time.time() - start < 5, (evs, time.time() - start))
 
 
+def profiles():
+    print("# Profiles")
+    st, _, body = req("GET", HTTP_PORT, "/shared.txt", src=PROBE)
+    check("HTTP: mount inherited from the profile, with merged vars",
+          (st, body) == (200, b"shared probe role=from-profile zone=from-probe\n"), (st, body))
+    try:
+        tb = tftp_get("shared.txt", src=PROBE)
+    except Exception as e:  # a TFTP error or timeout is a failed check
+        tb = e
+    check("TFTP: mount inherited from the profile", tb == body, tb)
+    st, _, body = req("GET", HTTP_PORT, "/hello.txt", src=PROBE)
+    check("the manifest's own mount wins over the profile's", body.startswith(b"hello probe"), body)
+    st, _, body = req("GET", API_PORT, "/api/manifests/probe", headers={**AUTH, "Accept": "application/json"})
+    check("GET manifest returns it as stored", st == 200 and "shared.txt" not in body.decode(), body[:200])
+    st, _, body = req("GET", API_PORT, "/api/manifests/probe?effective=true", headers={**AUTH, "Accept": "application/json"})
+    check("GET manifest ?effective=true includes the profile's mounts", st == 200 and "shared.txt" in body.decode(), body[:200])
+    st, _, body = req("GET", API_PORT, "/api/profiles/shared/next-ip", headers={**AUTH, "Accept": "application/json"})
+    check("next free address of the profile's pool", st == 200 and json.loads(body) == {"ip": "10.99.0.200/24"}, (st, body))
+    st, _, body = req("DELETE", API_PORT, "/api/profiles/shared", headers=AUTH)
+    check("a profile in use cannot be deleted", st == 409 and b"probe" in body, (st, body))
+
+    # Changing a profile through the API applies to its manifests at once.
+    st, _, body = req("GET", API_PORT, "/api/profiles/shared", headers={**AUTH, "Accept": "application/json"})
+    prof = json.loads(body) if st == 200 else {}
+    prof["Mounts"] = (prof.get("Mounts") or []) + [{"Path": "/live.txt", "Content": "live"}]
+    st2, _, _ = req("PUT", API_PORT, "/api/profiles/shared", headers={**AUTH, "Content-Type": "application/json"}, body=json.dumps(prof))
+    st3, _, body = req("GET", HTTP_PORT, "/live.txt", src=PROBE)
+    check("a profile changed through the API (JSON round trip) applies at once", (st, st2, st3, body) == (200, 201, 200, b"live"),
+          (st, st2, st3, body))
+
+    # A profile made through the API, named by a manifest made through the API.
+    st, _, _ = req("PUT", API_PORT, "/api/profiles/live", headers=AUTH, body="domain: live.example\n")
+    st2, m = get_manifest("temp")
+    m["Profile"] = "live"
+    st3, _, _ = req("PUT", API_PORT, "/api/manifests/temp", headers={**AUTH, "Content-Type": "application/json"}, body=json.dumps(m))
+    check("PUT a profile (YAML, ID from the path) and a manifest naming it", (st, st2, st3) == (201, 200, 201), (st, st2, st3))
+    st, _, body = req("PUT", API_PORT, "/api/manifests/temp", headers=AUTH,
+                      body=f"id: temp\nipv4: {m['IPv4']}\nprofile: no-such-profile\n")
+    check("a manifest naming a missing profile is rejected", st == 400 and b"does not exist" in body, (st, body))
+
+
 def persistence():
     st, _, body = req("GET", API_PORT, "/api/manifests", headers={**AUTH, "Accept": "application/json"})
     ids = sorted(json.loads(body)) if st == 200 else None
     check("sqlite store kept manifests across a restart", ids == ["client1", "probe", "temp"], ids)
+    st, _, body = req("GET", API_PORT, "/api/profiles", headers={**AUTH, "Accept": "application/json"})
+    ids = sorted(json.loads(body)) if st == 200 else None
+    check("sqlite store kept profiles across a restart", ids == ["live", "shared"], ids)
+    st, _, body = req("GET", HTTP_PORT, "/shared.txt", src=PROBE)
+    check("restored profile serves its mount", st == 200 and body.startswith(b"shared probe"), (st, body))
+    st, m = get_manifest("temp")
+    check("restored manifest still names its profile", st == 200 and m.get("Profile") == "live", m)
     st, _, body = req("GET", HTTP_PORT, "/hello.txt", src=PROBE)
     check("restored manifest serves content", st == 200 and body.startswith(b"hello probe"), (st, body))
 
@@ -450,7 +498,7 @@ if __name__ == "__main__":
     elif phase == "wait":
         wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
-        {"services": services, "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
+        {"services": lambda: (services(), profiles()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
     if failures:
         print(f"{len(failures)} check(s) failed in phase {phase}")
         sys.exit(1)

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/template"
@@ -107,6 +108,11 @@ func Resolve(m *mfest.Manifest, rootPath string, req Request) (*File, error) {
 		return &File{Kind: KindProxy, Mount: mount, ProxyURL: u}, nil
 
 	case mount.LocalDir != "":
+		if rootPath == "" && !filepath.IsAbs(mount.LocalDir) {
+			// Validation refuses this, but a stored manifest or profile is
+			// not validated again when read back: never serve from the CWD.
+			return nil, fmt.Errorf("%w: localDir %q is relative and no root is set", ErrForbidden, mount.LocalDir)
+		}
 		path := mount.HostPath(rootPath, req.Path)
 		if !mount.ValidateHostPath(rootPath, path) {
 			return nil, fmt.Errorf("%w: %q", ErrForbidden, path)

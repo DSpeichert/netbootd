@@ -1,0 +1,31 @@
+---
+# Settings shared by the manifests that name this profile ("profile: workers").
+# netbootd -m examples/ reads profiles from examples/profiles/ first.
+id: workers
+description: Ubuntu 20.04 workers, installed from the network
+# Machines attached to this profile get the next address no manifest uses.
+pool:
+  start: 192.168.17.150/24
+  end: 192.168.17.199
+domain: test.local
+leaseDuration: 1h
+dns:
+  - 192.168.17.1
+router:
+  - 192.168.17.1
+ipxe: true
+bootFilename: install.ipxe
+vars:
+  role: worker
+mounts:
+  - path: /netboot
+    pathIsPrefix: true
+    proxy: http://archive.ubuntu.com/ubuntu/dists/focal-updates/main/installer-amd64/current/legacy-images/netboot/ubuntu-installer/amd64/
+    appendSuffix: true
+  - path: /install.ipxe
+    content: |
+      #!ipxe
+      set base {{ .HttpBaseUrl }}/netboot
+      kernel ${base}/linux initrd=initrd.gz auto=true hostname={{ .Manifest.Hostname }} domain={{ .Manifest.Domain }} role={{ .Manifest.Vars.role }}
+      initrd ${base}/initrd.gz
+      boot

@@ -11,6 +11,7 @@ import (
 
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/serve"
+	"github.com/DSpeichert/netbootd/store"
 	"github.com/pin/tftp"
 )
 
@@ -23,7 +24,7 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 		Str("client", raddr.IP.String()).
 		Msg("new TFTP request")
 
-	manifest := server.store.FindByIP(raddr.IP)
+	manifest := store.Effective(server.store, server.store.FindByIP(raddr.IP))
 	if manifest == nil {
 		server.logger.Info().
 			Str("path", filename).
