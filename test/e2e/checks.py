@@ -151,6 +151,9 @@ def services():
     for path in ("/files/../secret.txt", "/files/..%2fsecret.txt", "/files/%2e%2e/secret.txt", "/files/sub/../../secret.txt"):
         st, _, body = req("GET", HTTP_PORT, path, src=PROBE)
         check(f"no path traversal via {path}", st != 200 and b"SECRET" not in body, (st, body[:80]))
+    for path in ("/files/missing.txt", "/files/sub"):
+        st, _, _ = req("GET", HTTP_PORT, path, src=PROBE)
+        check(f"localDir {path} is 404", st == 404, st)
     st, _, _ = req("POST", HTTP_PORT, "/hello.txt", src=PROBE)
     check("non-GET is 405", st == 405, st)
     st, _, _ = req("GET", HTTP_PORT, "/hello.txt")
@@ -179,6 +182,14 @@ def services():
         check("multi-block transfer (3000 bytes)", tftp_get("files/big.bin") == want)
     except (RuntimeError, socket.timeout) as e:
         check("TFTP transfers", False, e)
+    for path in ("hello.txt", "files/payload.txt", "files/big.bin", "files/sub/nested.txt", "up/hello.txt"):
+        try:
+            same = tftp_get(path) == req("GET", HTTP_PORT, "/" + path, src=PROBE)[2]
+        except (RuntimeError, socket.timeout) as e:
+            same = e
+        check(f"TFTP and HTTP serve the same {path}", same is True, same)
+    err = tftp_error("files/missing.txt")
+    check("localDir missing file: TFTP error says only 'file not found'", err is not None and err.endswith(": file not found"), err)
     for path in ("files/../secret.txt", "files/sub/../../secret.txt"):
         err = tftp_error(path)
         check(f"no path traversal via {path}", refused(err), err)

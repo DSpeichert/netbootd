@@ -169,55 +169,47 @@ func (m Mount) PathSuffix(requestPath string) (suffix string, ok bool) {
 	return "/" + rest, true
 }
 
-func (m Mount) ProxyDirector() (func(req *http.Request), error) {
+// ProxyURL returns the upstream URL that a request for requestPath maps to on
+// this proxy mount: the configured target, with the request's path suffix
+// appended when AppendSuffix is set. A request for the mount's own root (or one
+// that couldn't be matched, which shouldn't happen for a mount GetMount already
+// selected) maps to the target verbatim; going through JoinPath with an empty
+// suffix would silently drop a trailing slash the operator configured.
+func (m Mount) ProxyURL(requestPath string) (*url.URL, error) {
 	target, err := url.Parse(m.Proxy)
 	if err != nil {
 		return nil, err
 	}
+	if m.AppendSuffix {
+		if suffix, ok := m.PathSuffix(requestPath); ok && suffix != "" {
+			return target.JoinPath(EscapePathSuffix(suffix)), nil
+		}
+	}
+	return target, nil
+}
 
-	// we're not removing the possible "spoof" query param
+// ProxyDirector returns an httputil.ReverseProxy director that sends requests
+// to ProxyURL. The request's query string is passed through unchanged
+// (including a "spoof" parameter).
+func (m Mount) ProxyDirector() (func(req *http.Request), error) {
+	if _, err := url.Parse(m.Proxy); err != nil {
+		return nil, err
+	}
+
 	director := func(req *http.Request) {
-		//requestDump, err := httputil.DumpRequest(req, true)
-		//if err != nil {
-		//	fmt.Println(err)
-		//}
-		//fmt.Println("original request: " + string(requestDump))
+		// m.Proxy parsed above, so ProxyURL cannot fail here.
+		target, _ := m.ProxyURL(req.URL.Path)
 
 		req.URL.Scheme = target.Scheme
 		req.URL.Host = target.Host
 		req.Host = target.Host
+		req.URL.Path = target.Path
+		req.URL.RawPath = target.RawPath
 
 		if _, ok := req.Header["User-Agent"]; !ok {
 			// explicitly disable User-Agent so it's not set to default value
 			req.Header.Set("User-Agent", "")
 		}
-
-		if m.AppendSuffix {
-			suffix, ok := m.PathSuffix(req.URL.Path)
-			if !ok || suffix == "" {
-				// A request for the mount's own root (or one that
-				// couldn't be matched, which shouldn't happen for a
-				// mount GetMount already selected) maps to the
-				// configured target verbatim. Going through JoinPath
-				// with an empty suffix would silently drop a trailing
-				// slash the operator configured on the target.
-				req.URL.Path = target.Path
-				req.URL.RawPath = target.RawPath
-			} else {
-				joined := target.JoinPath(EscapePathSuffix(suffix))
-				req.URL.Path = joined.Path
-				req.URL.RawPath = joined.RawPath
-			}
-		} else {
-			req.URL.Path = target.Path
-			req.URL.RawPath = target.RawPath
-		}
-
-		//requestDump, err = httputil.DumpRequest(req, true)
-		//if err != nil {
-		//	fmt.Println(err)
-		//}
-		//fmt.Println("modified request: " + string(requestDump))
 	}
 
 	return director, nil

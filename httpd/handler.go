@@ -1,24 +1,15 @@
 package httpd
 
 import (
-	"bytes"
-	_ "embed"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"strconv"
-	"strings"
-	"text/template"
-	"time"
 
-	mfest "github.com/DSpeichert/netbootd/manifest"
-	"github.com/DSpeichert/netbootd/static"
-	"github.com/Masterminds/sprig/v3"
+	"github.com/DSpeichert/netbootd/serve"
 )
 
 type Handler struct {
@@ -95,137 +86,62 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if manifest.Ipxe {
-		f, err := static.Files.Open(strings.TrimLeft(r.URL.Path, "/"))
-		if err == nil {
-			fstat, _ := f.Stat()
-			h.server.logger.Info().
-				Err(err).
-				Str("path", r.RequestURI).
-				Str("client", raddr.String()).
-				Str("manifest_for", manifestRaddr.String()).
-				Msg("static download")
-
-			http.ServeContent(w, r, fstat.Name(), fstat.ModTime(), f.(io.ReadSeeker))
-			return
-		}
-	}
-
-	mount, err := manifest.GetMount(r.URL.Path)
+	file, err := serve.Resolve(manifest, h.server.rootPath, serve.Request{
+		Path:     r.URL.Path,
+		LocalIP:  laddr,
+		RemoteIP: raddr,
+		HttpBaseUrl: &url.URL{
+			Scheme: "http",
+			Host:   r.Host,
+		},
+		ApiBaseUrl: &url.URL{
+			Scheme: "http",
+			Host:   net.JoinHostPort(laddr.String(), strconv.Itoa(h.server.hints.ApiPort)),
+		},
+		SyslogHost: net.JoinHostPort(laddr.String(), strconv.Itoa(h.server.hints.SyslogPort)),
+	})
 	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, serve.ErrNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, serve.ErrForbidden) {
+			status = http.StatusForbidden
+		}
 		h.server.logger.Error().
 			Err(err).
 			Str("path", r.URL.Path).
 			Str("client", raddr.String()).
 			Str("manifest_for", manifestRaddr.String()).
-			Msg("cannot find mount")
-
-		http.NotFound(w, r)
+			Int("status", status).
+			Msg("cannot serve request")
+		http.Error(w, http.StatusText(status), status)
 		return
 	}
 
 	h.server.logger.Trace().
-		Interface("mount", mount).
-		Msg("found mount")
+		Interface("mount", file.Mount).
+		Str("kind", string(file.Kind)).
+		Msg("resolved request")
 
-	if mount.Content != "" {
-		tmpl, err := template.New("").Funcs(sprig.TxtFuncMap()).Parse(mount.Content)
-		if err != nil {
-			h.server.logger.Error().
-				Err(err).
-				Msg("failed to parse content template for mount")
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		buf := new(bytes.Buffer)
-
-		err = tmpl.Execute(buf, mfest.ContentContext{
-			LocalIP:  laddr,
-			RemoteIP: raddr,
-			HttpBaseUrl: &url.URL{
-				Scheme: "http",
-				Host:   r.Host,
-			},
-			ApiBaseUrl: &url.URL{
-				Scheme: "http",
-				Host:   net.JoinHostPort(laddr.String(), strconv.Itoa(h.server.hints.ApiPort)),
-			},
-			SyslogHost: net.JoinHostPort(laddr.String(), strconv.Itoa(h.server.hints.SyslogPort)),
-			Manifest:   manifest,
-		})
-		if err != nil {
-			h.server.logger.Error().
-				Err(err).
-				Msg("failed to execute content template for mount")
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		http.ServeContent(w, r, mount.Path, time.Time{}, bytes.NewReader(buf.Bytes()))
-
-		h.server.logger.Info().
-			Err(err).
-			Str("path", r.RequestURI).
-			Str("client", raddr.String()).
-			Str("manifest_for", manifestRaddr.String()).
-			Msg("transfer finished")
-	} else if mount.Proxy != "" {
-		d, err := mount.ProxyDirector()
-		if err != nil {
-			h.server.logger.Error().
-				Err(err).
-				Msg("failed to parse proxy URL")
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		rp := httputil.ReverseProxy{
-			Director: d,
-		}
+	if file.Kind == serve.KindProxy {
+		// Resolve already validated the proxy URL, so the director cannot fail.
+		director, _ := file.Mount.ProxyDirector()
+		rp := httputil.ReverseProxy{Director: director}
 		rp.ServeHTTP(w, r)
-		return
-	} else if mount.LocalDir != "" {
-		path := mount.HostPath(h.server.rootPath, r.URL.Path)
-
-		if !mount.ValidateHostPath(h.server.rootPath, path) {
-			h.server.logger.Error().
-				Err(err).
-				Msgf("Requested path is invalid: %q", path)
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		f, err := os.Open(path)
-		if err != nil {
-			h.server.logger.Error().
-				Err(err).
-				Msgf("Could not get file from local dir: %q", path)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		stat, err := f.Stat()
-		if err != nil {
-			h.server.logger.Error().
-				Err(err).
-				Msgf("could not stat file: %q", path)
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		http.ServeContent(w, r, r.URL.Path, stat.ModTime(), f)
-		return
 	} else {
-		// mount has neither .Path, .Proxy nor .LocalDir defined
-		h.server.logger.Error().
-			Str("path", r.RequestURI).
-			Str("client", raddr.String()).
-			Str("manifest_for", manifestRaddr.String()).
-			Str("mount", mount.Path).
-			Msg("mount is empty")
-
-		http.Error(w, "empty mount", http.StatusInternalServerError)
-		return
-
+		defer file.Body.Close()
+		name := file.Name
+		if file.Kind == serve.KindLocalDir {
+			// Content-Type follows the requested name, not the file on disk.
+			name = r.URL.Path
+		}
+		http.ServeContent(w, r, name, file.ModTime, file.Body)
 	}
 
-	return
+	h.server.logger.Info().
+		Str("path", r.RequestURI).
+		Str("client", raddr.String()).
+		Str("manifest_for", manifestRaddr.String()).
+		Str("kind", string(file.Kind)).
+		Msg("request handled")
 }
