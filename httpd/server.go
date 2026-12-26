@@ -29,6 +29,9 @@ type Server struct {
 
 	writeTimeout time.Duration
 	limits       limits
+	// authorization, if set, is the Authorization header a ?spoof= request
+	// must carry (the API's token).
+	authorization string
 	// proxyTransport fetches proxy mounts; proxyIdle ends one whose
 	// upstream blocks a read this long.
 	proxyTransport http.RoundTripper
@@ -93,6 +96,14 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 
 func (server *Server) Serve(l net.Listener) error {
 	return server.httpServer.Serve(server.limits.listener(l))
+}
+
+// SetAuthorization makes ?spoof= requests carry this Authorization header
+// (api.authorization): without it, anyone who can reach the server could read
+// what it serves any machine, rendered templates and their vars included. An
+// empty value leaves ?spoof= open, as the API does. Call it before Serve.
+func (server *Server) SetAuthorization(authorization string) {
+	server.authorization = authorization
 }
 
 // SetLimits sets the caps on open connections, in total and per client IP

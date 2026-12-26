@@ -195,6 +195,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to create HTTP server")
 		}
+		httpServer.SetAuthorization(viper.GetString("api.authorization"))
 		connHttp, err := net.ListenTCP("tcp", &net.TCPAddr{
 			IP:   addressIP,
 			Port: viper.GetInt("http.port"), // HTTP
