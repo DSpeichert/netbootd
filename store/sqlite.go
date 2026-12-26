@@ -173,8 +173,34 @@ func (s *sqliteStore) ForgetManifest(id string) error {
 	return err
 }
 
+// SetSuspended changes only the flag of the stored row, in one transaction
+// (and the store's only connection), so that it cannot bring back a manifest
+// deleted, or undo a PUT stored, meanwhile.
 func (s *sqliteStore) SetSuspended(id string, suspended bool) error {
-	return setSuspended(s, id, suspended)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var blob []byte
+	switch err := tx.QueryRow(`SELECT data FROM manifests WHERE id = ?;`, id).Scan(&blob); {
+	case err == sql.ErrNoRows:
+		return nil
+	case err != nil:
+		return err
+	}
+	m, err := decodeManifest(blob)
+	if err != nil {
+		return err
+	}
+	m.Suspended = suspended
+	if blob, err = encodeManifest(m); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE manifests SET data = ? WHERE id = ?;`, blob, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // queryManifest runs a single-row query returning the data blob and decodes it.

@@ -52,7 +52,11 @@ type Store interface {
 	ForgetManifest(id string) error
 
 	// SetSuspended toggles a manifest's Suspended flag and persists the change.
-	// It is a no-op if the ID is absent.
+	// It is a no-op if the ID is absent. It changes only the flag of the
+	// manifest stored when it runs, atomically with other writes: it never
+	// brings back a manifest deleted, or undoes a PUT stored, meanwhile.
+	// Implementations store a new value instead of changing the one Find
+	// handed out, which readers use without a lock.
 	SetSuspended(id string, suspended bool) error
 
 	// Find returns a manifest by ID, or nil if not found.
@@ -243,24 +247,6 @@ func NextFreeIP(s Store, p *manifest.Profile) (net.IP, error) {
 	return free, nil
 }
 
-// setSuspended is the shared SetSuspended implementation: read, mutate a copy,
-// upsert. Routing through the store's own PutManifest means persistence is
-// handled by whichever backend s is.
-//
-// It is important to copy *m before mutating: for the memory and disk
-// backends, Find returns the same pointer stored in the internal index, which
-// concurrent readers (Find/GetAll/FindByIP/FindByMAC) access without taking a
-// write lock. Mutating it in place would race with those reads.
-func setSuspended(s Store, id string, suspended bool) error {
-	m := s.Find(id)
-	if m == nil {
-		return nil
-	}
-	updated := *m
-	updated.Suspended = suspended
-	return s.PutManifest(updated)
-}
-
 func validateProfile(p manifest.Profile) error {
 	if err := p.Validate("/"); err != nil { // rootPath was checked when the profile was parsed
 		return fmt.Errorf("%w: %v", ErrInvalidManifest, err)
@@ -282,6 +268,11 @@ func unknownProfile(m manifest.Manifest) error {
 func validateManifest(m manifest.Manifest) error {
 	if m.IPv4.IP == nil {
 		return fmt.Errorf("%w: no IPv4 address provided", ErrInvalidManifest)
+	}
+	// DHCP puts the address and mask in 4-byte fields: an IPv6 one there
+	// would panic the DHCP server.
+	if m.IPv4.IP.To4() == nil || len(m.IPv4.Net.Mask) != net.IPv4len {
+		return fmt.Errorf("%w: ipv4 %s is not an IPv4 address and prefix length", ErrInvalidManifest, m.IPv4)
 	}
 	if m.ID == "" {
 		return fmt.Errorf("%w: ID cannot be null", ErrInvalidManifest)

@@ -99,8 +99,25 @@ func (s *memoryStore) unindex(m *manifest.Manifest) {
 	}
 }
 
+// SetSuspended changes only the flag, under the lock, so that it cannot
+// bring back a manifest deleted, or undo a PUT stored, meanwhile.
 func (s *memoryStore) SetSuspended(id string, suspended bool) error {
-	return setSuspended(s, id, suspended)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.manifests[id]
+	if !ok {
+		return nil
+	}
+	// A new value: Find hands out old, read without the lock.
+	updated := *old
+	updated.Suspended = suspended
+	s.unindex(old)
+	s.manifests[id] = &updated
+	s.ip[ipKey(updated.IPv4.IP)] = &updated
+	for _, mac := range updated.MAC {
+		s.mac[mac.String()] = &updated
+	}
+	return nil
 }
 
 func (s *memoryStore) Find(id string) *manifest.Manifest {

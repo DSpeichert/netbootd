@@ -16,8 +16,9 @@ import (
 // InjectArp injects an ARP entry into dev's ARP table
 // syscalls roughly based on https://www.unix.com/302447674-post3.html
 // see:
-//   https://github.com/torvalds/linux/blob/8cf8821e15cd553339a5b48ee555a0439c2b2742/net/ipv4/arp.c#L1179
-//   https://github.com/torvalds/linux/blob/8cf8821e15cd553339a5b48ee555a0439c2b2742/net/ipv4/arp.c#L1024
+//
+//	https://github.com/torvalds/linux/blob/8cf8821e15cd553339a5b48ee555a0439c2b2742/net/ipv4/arp.c#L1179
+//	https://github.com/torvalds/linux/blob/8cf8821e15cd553339a5b48ee555a0439c2b2742/net/ipv4/arp.c#L1024
 func InjectArp(ip net.IP, mac net.HardwareAddr, flags int32, dev string) (err error) {
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, unix.IPPROTO_UDP)
 	if err != nil {

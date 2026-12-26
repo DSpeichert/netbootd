@@ -45,8 +45,9 @@ type Server struct {
 	Started time.Time
 	Config  func() map[string]interface{}
 
-	// writeMu serializes attaches and manifest PUTs, so that what attach
-	// checks (ID, MAC, address free) still holds when it stores.
+	// writeMu serializes every manifest write (PUTs, DELETEs, attaches,
+	// suspends), so that what attach checks (ID, MAC, address free) still
+	// holds when it stores.
 	writeMu sync.Mutex
 }
 
@@ -201,6 +202,8 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 		}
 
 		vars := mux.Vars(r)
+		server.writeMu.Lock()
+		defer server.writeMu.Unlock()
 		if err := store.ForgetManifest(vars["id"]); err != nil {
 			http.Error(w, "error forgetting manifest: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -228,6 +231,8 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 		if m == nil {
 			return
 		}
+		server.writeMu.Lock()
+		defer server.writeMu.Unlock()
 		if err := server.store.SetSuspended(m.ID, true); err != nil {
 			http.Error(w, "error suspending boot: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -243,6 +248,8 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 		if m == nil {
 			return
 		}
+		server.writeMu.Lock()
+		defer server.writeMu.Unlock()
 		if err := server.store.SetSuspended(m.ID, false); err != nil {
 			http.Error(w, "error unsuspending boot: "+err.Error(), http.StatusInternalServerError)
 			return
