@@ -84,7 +84,9 @@ port 67 only from the local segment and your relays.
 
 netbootd includes a syslog server to allow collecting and displaying a machine's logs during installation.
 Messages from the address of a manifest are kept with that manifest's events and can be read over the API
-(`GET /api/manifests/{id}/logs`).
+(`GET /api/manifests/{id}/logs`). It takes RFC 3164 and RFC 5424 messages over UDP and TCP (one per line, or with
+RFC 6587 octet counting, up to 64 KiB). TCP connections are closed after 5 minutes without a message, and limited to
+256 at a time, 8 per client address.
 
 ## Events
 
@@ -516,7 +518,9 @@ the format). A config file that is given or found but cannot be read or parsed i
 (without its API token, say) would be worse. One there that this user may not read (or whose directory they may not
 search) stops the server; `netbootd ctl` and `netbootd dashboard` read the next one found instead (such as the user's
 own `~/.config/netbootd/netbootd.yml` when the server's in `/etc/netbootd/` is not theirs), or, with none, say so and go
-on without one.
+on without one. A netbootd.yml found this way is treated the same when someone other than this user or root owns it,
+or group or others may write it: it could send the API token elsewhere, so it is not read (`--config` is read as
+given).
 
 `--address` sets the IP that TFTP, HTTP, Syslog and the API bind to, and that DHCP announces as the server
 identifier. DHCP itself always listens on `0.0.0.0:67` (clients without an address broadcast), bound to the interface
