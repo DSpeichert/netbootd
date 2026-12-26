@@ -2,6 +2,7 @@ package httpd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/DSpeichert/netbootd/events"
+	"github.com/DSpeichert/netbootd/internal/idle"
 	"github.com/DSpeichert/netbootd/serve"
 	"github.com/DSpeichert/netbootd/store"
 )
@@ -50,6 +52,12 @@ func parseLocalIP(r *http.Request) (net.IP, error) {
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// net/http never resets a write deadline it did not set (WriteTimeout is
+	// 0): one left from the previous request on this connection must not
+	// cut off this one's error response.
+	if d := h.server.writeTimeout; d > 0 {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
+	}
 	// fail answers a request that no mount is resolved for.
 	fail := func(msg string, status int) {
 		http.Error(w, msg, status)
@@ -148,6 +156,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rec.extendDeadline()
 	w = rec
 	defer func() {
+		// What is still buffered (and a chunked body's end) is written
+		// after the handler returns: give it the time a write gets.
+		rec.extendDeadline()
 		// ReverseProxy panics with http.ErrAbortHandler when copying the
 		// body fails; record that too, then let net/http handle the panic.
 		p := recover()
@@ -184,8 +195,17 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if file.Kind == serve.KindProxy {
 		// Resolve already validated the proxy URL, so the director cannot fail.
 		director, _ := file.Mount.ProxyDirector()
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		r = r.WithContext(ctx)
 		rp := httputil.ReverseProxy{
-			Director: director,
+			Director:  director,
+			Transport: h.server.proxyTransport,
+			// An upstream that stops sending mid-body ends the request.
+			ModifyResponse: func(resp *http.Response) error {
+				resp.Body = idle.NewReadCloser(resp.Body, h.server.proxyIdle, cancel)
+				return nil
+			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 				rec.err = err // the default handler writes 502 but keeps no error
 				w.WriteHeader(http.StatusBadGateway)

@@ -94,7 +94,7 @@ func InitConfig() {
 	ReadErr = errNoConfig
 }
 
-var errNotOwned = errors.New("not used")
+var errNotOwned = errors.New("ignored")
 
 // readChecked reads path into viper after checking, on the file it opened (so
 // that it cannot be swapped between the check and the read, through a
@@ -111,6 +111,9 @@ func readChecked(path string) error {
 	}
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s: not a regular file", path)
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs // the note must say which directory
 	}
 	if err := checkOwner(path, fi); err != nil {
 		return fmt.Errorf("%w: %w", errNotOwned, err)
@@ -158,11 +161,11 @@ var errNoConfig = errors.New("no netbootd.yml found in " + strings.Join(SearchPa
 // ReadErr is why no config file was read, if none was read.
 var ReadErr error
 
-// Unreadable is the first error reading a netbootd.yml that is there but may
-// not be read (permission denied, on it or its directory), or, for a Strict
-// client, is not used because another user owns it or others may write it,
-// before the one read,
-// if any: the server stops on it, as its own file must not be skipped.
+// Unreadable is the first problem with a netbootd.yml found before the one
+// read, if any: one there that may not be read (permission denied, on it or
+// its directory), which stops the server, as its own file must not be
+// skipped; or, for a Strict client only, one ignored because another user
+// owns it or others may write it.
 var Unreadable error
 
 // Read (or re-read) the config from external source

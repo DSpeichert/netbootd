@@ -29,6 +29,10 @@ type Server struct {
 
 	writeTimeout time.Duration
 	limits       limits
+	// proxyTransport fetches proxy mounts; proxyIdle ends one whose
+	// upstream blocks a read this long.
+	proxyTransport http.RoundTripper
+	proxyIdle      time.Duration
 }
 
 const (
@@ -51,11 +55,20 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 			IdleTimeout:       10 * time.Second,
 		},
 		writeTimeout: writeTimeout,
-		limits:       limits{total: maxConns, perIP: maxConnsPerIP},
-		logger:       log.With().Str("service", "http").Logger(),
-		store:        store,
-		rootPath:     rootPath,
-		hints:        hints,
+		proxyTransport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConns:          16,
+		},
+		proxyIdle: 30 * time.Second,
+		limits:    limits{total: maxConns, perIP: maxConnsPerIP},
+		logger:    log.With().Str("service", "http").Logger(),
+		store:     store,
+		rootPath:  rootPath,
+		hints:     hints,
 	}
 
 	server.httpServer.Handler = Handler{server: server}

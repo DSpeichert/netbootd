@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/DSpeichert/netbootd/events"
+	"github.com/DSpeichert/netbootd/internal/ratelog"
 	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/rs/zerolog"
@@ -55,6 +56,8 @@ type Server struct {
 	// Metrics, if set, counts what the server does.
 	Metrics *metrics.Metrics
 
+	refusedLog ratelog.Limiter
+
 	// for tests
 	idleTimeout time.Duration
 }
@@ -65,6 +68,7 @@ func NewServer(store store.Store) (server *Server, err error) {
 		store:       store,
 		conns:       map[string]int{},
 		idleTimeout: idleTimeout,
+		refusedLog:  ratelog.Limiter{Interval: 10 * time.Second},
 	}, nil
 }
 
@@ -176,6 +180,10 @@ func (server *Server) serveTCP(l net.Listener) {
 		ip := peerIP(conn.RemoteAddr())
 		if !server.acquire(ip) {
 			conn.Close()
+			if ok, more := server.refusedLog.Allow(); ok {
+				server.logger.Warn().Str("client", ip).Int("more_refused", more).
+					Msg("TCP connection refused: too many open connections")
+			}
 			continue
 		}
 		go func() {

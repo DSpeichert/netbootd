@@ -166,3 +166,70 @@ func TestReadFromKeepsSourceError(t *testing.T) {
 		t.Fatalf("n %d err %v rec.err %v written %d", n, err, rec.err, rec.written)
 	}
 }
+
+// A chunked body whose end comes after a pause longer than the write timeout
+// still arrives whole: the end is written after the handler returns.
+func TestChunkedEndAfterPause(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "hello")
+		w.(http.Flusher).Flush()
+		time.Sleep(600 * time.Millisecond)
+	}))
+	defer up.Close()
+	srv, _ := newTestServer(t, up.URL+"/")
+	srv.writeTimeout = 300 * time.Millisecond
+	srv.proxyIdle = 5 * time.Second
+	addr := serveReal(t, srv)
+	resp, err := http.Get("http://" + addr + "/up/x?spoof=10.0.0.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || string(b) != "hello" {
+		t.Fatalf("body %q, err %v", b, err)
+	}
+}
+
+// An upstream that stops sending mid-body ends the request (and frees the
+// connection) instead of holding it as long as the client waits.
+func TestProxyStalledBody(t *testing.T) {
+	stop := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100000")
+		io.WriteString(w, "partial")
+		w.(http.Flusher).Flush()
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	defer up.Close()
+	defer close(stop)
+	srv, _ := newTestServer(t, up.URL+"/")
+	srv.proxyIdle = 300 * time.Millisecond
+	addr := serveReal(t, srv)
+	c := &http.Client{Timeout: 10 * time.Second}
+	begin := time.Now()
+	// Headers and the partial body may still be in the server's buffer when
+	// the request ends: either the GET or reading its body fails.
+	resp, err := c.Get("http://" + addr + "/up/x?spoof=10.0.0.5")
+	if err == nil {
+		_, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("stalled upstream: response read without error")
+	}
+	if d := time.Since(begin); d > 5*time.Second {
+		t.Fatalf("stalled upstream held the request for %v (%v)", d, err)
+	}
+}
+
+func TestProxyTransportTimeouts(t *testing.T) {
+	srv, _ := newTestServer(t, "http://127.0.0.1:1/")
+	tr, ok := srv.proxyTransport.(*http.Transport)
+	if !ok || tr.ResponseHeaderTimeout == 0 || tr.TLSHandshakeTimeout == 0 || tr.DialContext == nil {
+		t.Fatalf("proxy transport without timeouts: %+v", srv.proxyTransport)
+	}
+}

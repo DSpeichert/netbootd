@@ -18,11 +18,11 @@ func checkOwner(path string, fi fs.FileInfo) error {
 		return nil
 	}
 	if st.Uid != uint32(os.Geteuid()) && st.Uid != 0 {
-		return fmt.Errorf("%s: owned by uid %d, not this user or root: ignored", path, st.Uid)
+		return fmt.Errorf("%s: owned by uid %d, not this user or root", path, st.Uid)
 	}
 	perm := fi.Mode().Perm()
 	if perm&0o002 != 0 || (perm&0o020 != 0 && st.Gid != uint32(os.Getegid())) {
-		return fmt.Errorf("%s: writable by others (mode %04o): ignored", path, perm)
+		return fmt.Errorf("%s: writable by others (mode %04o)", path, perm)
 	}
 	return nil
 }

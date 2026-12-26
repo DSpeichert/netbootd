@@ -27,8 +27,8 @@ const (
 	// the library's 5 of 5 s.
 	packetTimeout = 2 * time.Second
 	packetRetries = 3
-	// proxyIdleTimeout ends a proxy transfer whose upstream sends nothing
-	// for this long.
+	// proxyIdleTimeout ends a proxy transfer whose upstream blocks a read
+	// for this long (time waiting for the client's ACKs does not count).
 	proxyIdleTimeout = 30 * time.Second
 )
 

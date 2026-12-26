@@ -9,9 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"time"
 
 	"github.com/DSpeichert/netbootd/events"
+	"github.com/DSpeichert/netbootd/internal/idle"
 	"github.com/DSpeichert/netbootd/serve"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/pin/tftp"
@@ -102,9 +102,9 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 		if resp.ContentLength >= 0 {
 			rf.(tftp.OutgoingTransfer).SetSize(resp.ContentLength)
 		}
-		idle := newIdleReader(resp.Body, server.proxyIdle, cancel)
-		defer idle.stop()
-		body = idle
+		r := idle.NewReader(resp.Body, server.proxyIdle, cancel)
+		defer r.Stop()
+		body = r
 	} else {
 		defer file.Body.Close()
 		rf.(tftp.OutgoingTransfer).SetSize(file.Size)
@@ -134,28 +134,6 @@ func (server *Server) tftpReadHandler(filename string, rf io.ReaderFrom) error {
 }
 
 var errBusy = errors.New("server busy")
-
-// idleReader cancels (the upstream request) when a Read has not returned for
-// timeout, so an upstream that stops sending mid-body cannot hold the
-// transfer open; a slow but steady one may take as long as it needs.
-type idleReader struct {
-	r     io.Reader
-	timer *time.Timer
-	d     time.Duration
-}
-
-func newIdleReader(r io.Reader, d time.Duration, cancel context.CancelFunc) *idleReader {
-	return &idleReader{r: r, d: d, timer: time.AfterFunc(d, cancel)}
-}
-
-func (r *idleReader) stop() { r.timer.Stop() }
-
-func (r *idleReader) Read(p []byte) (int, error) {
-	r.timer.Reset(r.d)
-	n, err := r.r.Read(p)
-	r.timer.Reset(r.d)
-	return n, err
-}
 
 // clientError is what a TFTP client is told: the error details (host paths,
 // template errors) stay in the log.
