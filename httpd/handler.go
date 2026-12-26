@@ -52,9 +52,8 @@ func parseLocalIP(r *http.Request) (net.IP, error) {
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// net/http never resets a write deadline it did not set (WriteTimeout is
-	// 0): one left from the previous request on this connection must not
-	// cut off this one's error response.
+	// Bounds the error responses written before a mount is resolved (the
+	// recorder below moves the deadline on for everything after).
 	if d := h.server.writeTimeout; d > 0 {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
 	}
@@ -202,8 +201,12 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Director:  director,
 			Transport: h.server.proxyTransport,
 			// An upstream that stops sending mid-body ends the request.
+			// (Not an upgraded connection's: ReverseProxy needs its body
+			// writable, and copies it both ways itself.)
 			ModifyResponse: func(resp *http.Response) error {
-				resp.Body = idle.NewReadCloser(resp.Body, h.server.proxyIdle, cancel)
+				if resp.StatusCode != http.StatusSwitchingProtocols {
+					resp.Body = idle.NewReadCloser(resp.Body, h.server.proxyIdle, cancel)
+				}
 				return nil
 			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

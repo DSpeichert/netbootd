@@ -60,6 +60,7 @@ func NewServer(store store.Store, rootPath string, hints config.ServerHints) (se
 			Proxy:                 http.ProxyFromEnvironment,
 			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 			TLSHandshakeTimeout:   10 * time.Second,
+			ForceAttemptHTTP2:     true,
 			ResponseHeaderTimeout: 15 * time.Second,
 			IdleConnTimeout:       90 * time.Second,
 			MaxIdleConns:          16,

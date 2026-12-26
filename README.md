@@ -56,7 +56,8 @@ Limits, so that no client (all of these are unauthenticated) can tie the server 
   keep that machine's slots busy for as long as it lasts: boot it over HTTP (iPXE) where that matters.
 * HTTP: at most 512 connections, 32 per client address (more are closed at once, logged at most every 10 s). A
   client that stops reading is dropped after 30 s; one that keeps reading may take as long as it needs. Request
-  headers must arrive within 10 s.
+  headers must arrive within 10 s. A proxy mount's upstream has the same limits as for TFTP: 10 s to connect, 15 s
+  to send its headers, and a request ends when its body sends nothing for 30 s.
 
 ### Boot files by client
 
