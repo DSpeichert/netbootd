@@ -57,8 +57,8 @@ Messages from the address of a manifest are kept with that manifest's events and
 
 netbootd keeps, per manifest, what the machine did: DHCP replies sent to it (`dhcp`), TFTP and HTTP requests
 (`tftp`, `http`, with path, bytes sent, mount kind, an error if it failed and, for HTTP, the status), syslog messages
-(`syslog`), suspend and unsuspend calls (`suspend`, `unsuspend`), and statuses the machine reports itself (`report`,
-see `/api/self/report`). Every event has a sequence number (`seq`) that increases across all manifests.
+(`syslog`), suspend and unsuspend calls (`suspend`, `unsuspend`), statuses the machine reports itself (`report`,
+see `/api/self/report`), and its manifest being made for a discovered client (`attach`). Every event has a sequence number (`seq`) that increases across all manifests.
 
 Events are attributed by source address (MAC for DHCP, IP otherwise), like the rest of netbootd: anything that can
 send from a machine's address can add events for it. HTTP requests made for a machine with `?spoof=` are not recorded;
@@ -221,6 +221,22 @@ mounts:
 With `-m <dir>`, profiles are read from `<dir>/profiles/` before the manifests in `<dir>`. The `disk` store keeps them in
 `profiles/` under `store.diskPath`. See `examples/profiles/`.
 
+## Discovered clients
+
+netbootd answers only MACs that a manifest has. It remembers the others (Ethernet MACs only), up to 256 (`discovery.limit`; the one seen
+longest ago makes room, among those not network booting first: clients without a `PXEClient`/`HTTPClient` vendor class or
+the `iPXE` user class; when all are booting, a client that is not is not kept), with when and how often it saw them and what they sent: hostname, vendor class (e.g.
+`PXEClient:...`), user class, architecture, relay address and interface; control and formatting characters are dropped
+from what the client sent. The list is in memory only.
+
+`POST /api/discovered/{mac}/attach` makes a manifest for such a client from a profile, with an address from the
+profile's pool unless one is given; the client gets an offer on its next DHCP request:
+
+```shell
+curl -X POST -H 'Content-Type: application/json' -d '{"profile": "workers"}' \
+  "http://netbootd:8081/api/discovered/52:54:00:12:34:56/attach"
+```
+
 ## HTTP API
 
 When `api.authorization` is set, every endpoint except `/api/self/*` requires an `Authorization` header with exactly
@@ -296,6 +312,36 @@ Ensures that the profile does not exist. Returns 204, or 409 while a manifest na
 <summary>GET /api/profiles/{id}/next-ip</summary>
 Returns `{"ip": "192.168.17.100/24"}`, the first address of the profile's pool that no manifest uses. It is not
 reserved. Returns 404 for an unknown profile and 409 if the profile has no pool or its pool is used up.
+</details>
+
+<details>
+<summary>GET /api/discovered</summary>
+Returns the DHCP clients no manifest has, most recently seen first, as a list of `mac`, `firstSeen`, `lastSeen`,
+`count`, `messageType`, and if known `hostname`, `vendorClass`, `userClass`, `arch`, `relay` and `interface`. Supports
+`Accept: application/json`.
+</details>
+
+<details>
+<summary>DELETE /api/discovered/{mac}</summary>
+Forgets a discovered client (it is listed again when it next sends DHCP). Returns 204; 400 for an invalid MAC.
+</details>
+
+<details>
+<summary>POST /api/discovered/{mac}/attach</summary>
+Makes a manifest for the 6-byte (Ethernet) MAC, which need not have been discovered, from a profile. The body, JSON
+(`Content-type: application/json`) or YAML, has (other keys, data after the JSON object, or a second YAML document are an error):
+
+* `profile` (required): the profile the manifest names;
+* `id`: default the hostname, if it is a valid ID of at most 63 characters, else `mac-` and the MAC's hex digits;
+* `hostname`: default the one the client sent, if it is a valid ID, else the ID;
+* `ipv4`: with or without a prefix length; without one it must be in the network of the profile's pool, whose prefix
+  it gets. Default: the next free address of the pool.
+
+Returns 201 with the manifest; 400 for an invalid request or MAC, an unknown profile, or an address a machine cannot have (the
+network or broadcast address of its network, multicast, loopback); and 409 when the MAC, the ID or the address already
+belongs to a manifest, or no address was given and the profile has no pool or its pool is used up; 413 for a body over
+1 MiB. Attaches and
+manifest PUTs are serialized, so the checks still hold when the manifest is stored. An `attach` event is recorded for the new manifest.
 </details>
 
 <details>

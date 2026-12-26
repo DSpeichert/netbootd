@@ -23,6 +23,8 @@ const (
 	TypeSuspend   = "suspend"
 	TypeUnsuspend = "unsuspend"
 	TypeReport    = "report"
+	// TypeAttach: a manifest was made for a discovered client.
+	TypeAttach = "attach"
 )
 
 // DefaultLimit is how many events are kept per manifest when no limit is set.
@@ -70,10 +72,10 @@ type Journal struct {
 	// after deleting a manifest, no event of a deleted manifest survives.
 	Exists func(manifest string) bool
 
-	mu     sync.Mutex
-	seq    uint64
-	limit  int
-	byID   map[string]*history
+	mu    sync.Mutex
+	seq   uint64
+	limit int
+	byID  map[string]*history
 	// waiters holds, per manifest with a Wait in progress, a channel that
 	// the next Add for that manifest (or Forget) closes and removes, so a
 	// waiter wakes only for its own manifest.

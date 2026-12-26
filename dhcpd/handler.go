@@ -9,10 +9,12 @@ import (
 	"strings"
 
 	"github.com/DSpeichert/netbootd/dhcpd/arp"
+	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
 	mfest "github.com/DSpeichert/netbootd/manifest"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/insomniacslk/dhcp/dhcpv4"
+	"github.com/insomniacslk/dhcp/iana"
 	"golang.org/x/net/ipv4"
 )
 
@@ -87,6 +89,7 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 		server.logger.Info().
 			Str("MAC", req.ClientHWAddr.String()).
 			Msg("ignore packet from unknown MAC")
+		server.noteUnknown(req, ifIndex)
 		resp = nil
 		goto response
 	}
@@ -298,4 +301,57 @@ func getIpv4ForInterface(i int) (net.IP, error) {
 		}
 	}
 	return nil, errors.New("no IP found")
+}
+
+// noteUnknown remembers a client whose MAC no manifest has. Only Ethernet
+// MACs are kept: the API names clients by MAC and accepts only 6-byte ones.
+func (server *Server) noteUnknown(req *dhcpv4.DHCPv4, ifIndex int) {
+	if server.Discovered == nil || req.HWType != iana.HWTypeEthernet || len(req.ClientHWAddr) != 6 {
+		return
+	}
+	// A manifest stored between the lookup above and this (an attach racing
+	// the packet) can leave the client listed; GET /api/discovered drops
+	// clients that have a manifest, so that costs no second lookup here.
+	server.Discovered.Seen(discovered(req, server.interfaceName(ifIndex)))
+}
+
+// interfaceName returns the name of the interface with this index, cached:
+// looking it up costs a netlink dump, too much to do for every packet.
+func (server *Server) interfaceName(ifIndex int) string {
+	if ifIndex <= 0 {
+		return ""
+	}
+	if ifIndex == server.Interface.Index {
+		return server.Interface.Name
+	}
+	if name, ok := server.ifNames.Load(ifIndex); ok {
+		return name.(string)
+	}
+	ifi, err := net.InterfaceByIndex(ifIndex)
+	if err != nil {
+		return ""
+	}
+	server.ifNames.Store(ifIndex, ifi.Name)
+	return ifi.Name
+}
+
+// discovered describes a request from a MAC that no manifest has.
+func discovered(req *dhcpv4.DHCPv4, ifName string) discovery.Client {
+	c := discovery.Client{
+		MAC:         req.ClientHWAddr.String(),
+		MessageType: req.MessageType().String(),
+		Hostname:    req.HostName(),
+		VendorClass: req.ClassIdentifier(),
+	}
+	if uc := req.UserClass(); len(uc) > 0 {
+		c.UserClass = uc[0]
+	}
+	if arch := req.ClientArch(); len(arch) > 0 {
+		c.Arch = arch[0].String()
+	}
+	if req.GatewayIPAddr != nil && !req.GatewayIPAddr.IsUnspecified() {
+		c.Relay = req.GatewayIPAddr.String()
+	}
+	c.Interface = ifName
+	return c
 }

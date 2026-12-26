@@ -5,7 +5,9 @@ package dhcpd
 import (
 	"fmt"
 	"net"
+	"sync"
 
+	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
@@ -26,6 +28,10 @@ type Server struct {
 	store    store.Store
 	// Events, if set, records every reply sent to a known machine.
 	Events *events.Journal
+	// Discovered, if set, remembers clients whose MAC no manifest has.
+	Discovered *discovery.Registry
+
+	ifNames sync.Map // interface index → name, see interfaceName
 }
 
 func NewServer(addr, ifname string, store store.Store) (server *Server, err error) {

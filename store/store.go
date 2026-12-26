@@ -291,6 +291,11 @@ func validateManifest(m manifest.Manifest) error {
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
+// ValidID reports whether id can name a manifest or profile in every backend.
+func ValidID(id string) bool {
+	return id != "." && id != ".." && validID.MatchString(id)
+}
+
 // manifestFilename maps a manifest ID to a file inside dir, rejecting IDs that
 // could escape the directory (path traversal) or that are otherwise unsafe as a
 // filename component.

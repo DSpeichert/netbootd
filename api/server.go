@@ -7,8 +7,10 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/manifest"
 	"github.com/DSpeichert/netbootd/store"
@@ -31,6 +33,12 @@ type Server struct {
 	// Events backs the events and logs endpoints and records self calls.
 	// Without it those endpoints answer 404.
 	Events *events.Journal
+	// Discovered lists DHCP clients no manifest has; nil lists none.
+	Discovered *discovery.Registry
+
+	// writeMu serializes attaches and manifest PUTs, so that what attach
+	// checks (ID, MAC, address free) still holds when it stores.
+	writeMu sync.Mutex
 }
 
 // NewServer set up HTTP API server instance
@@ -157,7 +165,10 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 				return
 			}
 		}
-		if err := store.PutManifest(m); err != nil {
+		server.writeMu.Lock()
+		err = store.PutManifest(m)
+		server.writeMu.Unlock()
+		if err != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(err, storepkg.ErrInvalidManifest) {
 				status = http.StatusBadRequest
@@ -186,6 +197,7 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 	}).Methods("DELETE")
 
 	server.registerProfiles(r, authorization, rootPath)
+	server.registerDiscovery(r, authorization)
 
 	// GET|POST /api/self/suspend-boot
 	r.HandleFunc("/api/self/suspend-boot", func(w http.ResponseWriter, r *http.Request) {

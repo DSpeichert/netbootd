@@ -80,3 +80,19 @@ func TestPoolSmallNetworks(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckHost(t *testing.T) {
+	for s, ok := range map[string]bool{
+		"10.0.0.5/24": true, "10.0.0.0/31": true, "10.0.0.7/32": true,
+		"10.0.0.0/24": false, "10.0.0.255/24": false, "10.0.0.6/0": false, "0.0.0.0/8": false,
+		"255.255.255.255/8": false, "224.0.0.1/4": false, "127.0.0.1/8": false, "2001:db8::1/64": false,
+	} {
+		var n IPWithNet
+		if err := n.UnmarshalText([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.CheckHost(); (err == nil) != ok {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+}

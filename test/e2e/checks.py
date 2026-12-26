@@ -85,12 +85,14 @@ def refused(err):
     return err not in (None, TFTP_TIMEOUT)
 
 
-def dhcp_discover(vendor, userclass=None, arch=None):
-    """Broadcasts a DISCOVER for the client's MAC on br0; returns (yiaddr, options dict) or None."""
+def dhcp_discover(vendor, userclass=None, arch=None, mac=None, hostname=None):
+    """Broadcasts a DISCOVER for mac (default: the client's) on br0; returns (yiaddr, options dict) or None."""
     xid = random.randint(0, 2**32 - 1)
     pkt = struct.pack("!BBBBIHH4s4s4s4s16s64s128s", 1, 1, 6, 0, xid, 0, 0x8000,
-                      b"\0" * 4, b"\0" * 4, b"\0" * 4, b"\0" * 4, CLIENT_MAC + b"\0" * 10, b"\0" * 64, b"\0" * 128)
+                      b"\0" * 4, b"\0" * 4, b"\0" * 4, b"\0" * 4, (mac or CLIENT_MAC) + b"\0" * 10, b"\0" * 64, b"\0" * 128)
     opts = b"\x63\x82\x53\x63" + b"\x35\x01\x01" + b"\x37\x05\x01\x03\x0c\x42\x43"
+    if hostname:
+        opts += bytes([12, len(hostname)]) + hostname.encode()
     opts += bytes([60, len(vendor)]) + vendor.encode()
     if arch is not None:
         opts += b"\x5d\x02" + struct.pack("!H", arch)
@@ -369,6 +371,39 @@ def profiles():
     check("a manifest naming a missing profile is rejected", st == 400 and b"does not exist" in body, (st, body))
 
 
+def discovered():
+    print("# Discovered clients")
+    mac, mac_str = bytes.fromhex("5254000000aa"), "52:54:00:00:00:aa"
+    r = dhcp_discover("PXEClient:Arch:00007:UNDI:003016", arch=7, mac=mac, hostname="new-node")
+    check("DHCP: a MAC no manifest has gets no offer", r is None, r)
+    st, _, body = req("GET", API_PORT, "/api/discovered", headers={**AUTH, "Accept": "application/json"})
+    seen = [c for c in json.loads(body) if c.get("mac") == mac_str] if st == 200 else []
+    check("the unknown client is listed as discovered, with what it sent",
+          len(seen) == 1 and seen[0].get("hostname") == "new-node" and seen[0].get("vendorClass", "").startswith("PXEClient")
+          and seen[0].get("arch") and seen[0].get("interface") == "br0", seen or (st, body[:200]))
+
+    st, _, body = req("POST", API_PORT, f"/api/discovered/{mac_str}/attach",
+                      headers={**AUTH, "Content-Type": "application/json", "Accept": "application/json"},
+                      body=json.dumps({"profile": "shared"}))
+    try:
+        made = json.loads(body) if st == 201 else {}
+    except ValueError:
+        made = {}
+    check("attach the client to a profile: ID from its hostname, address from the pool",
+          st == 201 and made.get("ID") == "new-node" and made.get("IPv4") == "10.99.0.200/24" and made.get("Profile") == "shared",
+          (st, body[:300]))
+    r = dhcp_discover("PXEClient:Arch:00007:UNDI:003016", arch=7, mac=mac)
+    check("DHCP: the attached client now gets its pool address", r is not None and r[0] == "10.99.0.200", r and r[0])
+    st, _, body = req("GET", API_PORT, "/api/discovered", headers={**AUTH, "Accept": "application/json"})
+    check("an attached client is no longer listed as discovered", st == 200 and mac_str not in body.decode(), body[:200])
+    evs, _ = get_events("new-node")
+    check("events: attach and the DHCP offer recorded", [e["type"] for e in evs][:2] == ["attach", "dhcp"], evs[:3])
+    st, _, body = req("POST", API_PORT, f"/api/discovered/{mac_str}/attach", headers=AUTH, body="profile: shared\nid: again\n")
+    check("attaching a MAC that has a manifest is refused", st == 409, (st, body))
+    st, _, _ = req("DELETE", API_PORT, "/api/manifests/new-node", headers=AUTH)
+    check("remove the attached manifest", st == 204, st)
+
+
 def persistence():
     st, _, body = req("GET", API_PORT, "/api/manifests", headers={**AUTH, "Accept": "application/json"})
     ids = sorted(json.loads(body)) if st == 200 else None
@@ -498,7 +533,7 @@ if __name__ == "__main__":
     elif phase == "wait":
         wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
-        {"services": lambda: (services(), profiles()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
+        {"services": lambda: (services(), profiles(), discovered()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
     if failures:
         print(f"{len(failures)} check(s) failed in phase {phase}")
         sys.exit(1)
