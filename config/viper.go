@@ -101,7 +101,8 @@ var errNotOwned = errors.New("ignored")
 
 // IgnoredErr is, for a Strict client, the first netbootd.yml found and not
 // read for any reason but permission: another user owns it, others may write
-// it, it is not a regular file, or it was gone or replaced when opened.
+// it, or it was gone, replaced or not a regular file when opened (one already
+// not regular at the search's Stat is skipped silently).
 var IgnoredErr error
 
 // readChecked reads path into viper after checking, on the file it opened (so

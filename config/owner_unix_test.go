@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
-	"time"
 )
 
 type fakeInfo struct {
