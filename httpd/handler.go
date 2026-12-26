@@ -282,8 +282,8 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// ReadFrom keeps the underlying writer's fast path (sendfile for files served
-// by http.ServeContent).
+// ReadFrom copies in chunks through Write, not with sendfile, so that each
+// chunk moves the write deadline on.
 func (s *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
 	if s.code == 0 {
 		s.code = http.StatusOK

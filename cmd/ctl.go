@@ -213,14 +213,17 @@ func init() {
 }
 
 // noteUnreadable says on stderr that a netbootd.yml there could not be read
-// (such as the server's, as another user) or was ignored (owned by another
-// user), and which one, if any, ctl reads instead.
+// (such as the server's, as another user) and none other was, or that one
+// was ignored (owned by another user) and which one ctl reads instead.
 func noteUnreadable() {
 	switch {
 	case config.Unreadable == nil:
 	case config.ReadErr != nil: // none read instead
 		fmt.Fprintf(os.Stderr, "note: %v: going on without it\n", config.Unreadable)
-	default:
+	case config.Ignored(config.Unreadable):
+		// One the user may well have meant to be read: say which is.
+		// (A file of the server's this user may not read is skipped
+		// silently, as it always was.)
 		fmt.Fprintf(os.Stderr, "note: %v: using %s\n", config.Unreadable, viper.ConfigFileUsed())
 	}
 }

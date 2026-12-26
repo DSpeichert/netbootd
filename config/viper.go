@@ -96,6 +96,10 @@ func InitConfig() {
 
 var errNotOwned = errors.New("ignored")
 
+// Ignored reports whether err (Unreadable, say) is a netbootd.yml a Strict
+// client did not read because of who owns it or may write it.
+func Ignored(err error) bool { return errors.Is(err, errNotOwned) }
+
 // readChecked reads path into viper after checking, on the file it opened (so
 // that it cannot be swapped between the check and the read, through a
 // symlink, say), who owns it and who may write it.

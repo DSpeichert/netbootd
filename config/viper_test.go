@@ -1,6 +1,7 @@
 package config
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -117,5 +118,20 @@ func TestInitConfigWritableByOthers(t *testing.T) {
 	initIn(t, a)
 	if Unreadable != nil || ReadErr != nil || viper.GetString("ctl.url") != "http://attacker:1" {
 		t.Errorf("server: Unreadable %v, ReadErr %v, ctl.url %q", Unreadable, ReadErr, viper.GetString("ctl.url"))
+	}
+}
+
+func TestIgnored(t *testing.T) {
+	a := t.TempDir()
+	path := filepath.Join(a, "netbootd.yml")
+	os.WriteFile(path, []byte("api: {}\n"), 0o644)
+	os.Chmod(path, 0o666)
+	Strict = true
+	initIn(t, a)
+	if !Ignored(Unreadable) {
+		t.Errorf("Ignored(%v) = false", Unreadable)
+	}
+	if Ignored(fs.ErrPermission) || Ignored(nil) {
+		t.Error("Ignored true for a permission error or nil")
 	}
 }
