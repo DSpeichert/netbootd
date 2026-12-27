@@ -9,6 +9,7 @@ import (
 
 	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
+	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
 	"github.com/rs/zerolog"
@@ -28,6 +29,8 @@ type Server struct {
 	store    store.Store
 	// Events, if set, records every reply sent to a known machine.
 	Events *events.Journal
+	// Metrics, if set, counts what the server does.
+	Metrics *metrics.Metrics
 	// Discovered, if set, remembers clients whose MAC no manifest has.
 	Discovered *discovery.Registry
 

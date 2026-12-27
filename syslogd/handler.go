@@ -23,7 +23,9 @@ func (server *Server) syslogHandleLog(logParts format.LogParts) {
 	}
 
 	// Attribute the message to the manifest of the machine that sent it.
-	if m := server.manifestFor(logParts); m != "" {
+	m := server.manifestFor(logParts)
+	server.Metrics.Syslog(m != "")
+	if m != "" {
 		event = event.Str("manifest", m)
 		server.Events.Add(events.Event{
 			Manifest: m,

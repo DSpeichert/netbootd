@@ -404,6 +404,33 @@ def discovered():
     check("remove the attached manifest", st == 204, st)
 
 
+def metrics():
+    print("# Metrics")
+    st, hdr, body = req("GET", API_PORT, "/metrics", headers=AUTH)
+    text = body.decode(errors="replace") if st == 200 else ""
+    values = {}
+    for line in text.splitlines():
+        if line and not line.startswith("#"):
+            name, _, value = line.rpartition(" ")
+            values[name] = float(value)
+    check("GET /metrics in the Prometheus text format", st == 200 and "text/plain" in hdr.get("Content-Type", ""), (st, hdr))
+    want = {
+        'netbootd_dhcp_replies_total{type="OFFER"}': 1,
+        'netbootd_dhcp_ignored_total{reason="unknown_mac"}': 1,
+        'netbootd_transfers_total{kind="content",protocol="http",result="ok"}': 1,
+        'netbootd_transfers_total{kind="content",protocol="tftp",result="ok"}': 1,
+        'netbootd_transfer_bytes_total{kind="localDir",protocol="tftp"}': 3000,
+        'netbootd_http_responses_total{code="404"}': 1,
+        'netbootd_syslog_messages_total{attributed="true"}': 2,
+        'netbootd_syslog_messages_total{attributed="false"}': 1,
+        "netbootd_manifests": 3, "netbootd_profiles": 2, "netbootd_reports_total": 1,
+    }
+    low = {k: values.get(k) for k, v in want.items() if values.get(k, -1) < v}
+    check("metrics count what the checks above did", not low, low)
+    st, _, _ = req("GET", API_PORT, "/metrics")
+    check("metrics need authorization", st == 403, st)
+
+
 def persistence():
     st, _, body = req("GET", API_PORT, "/api/manifests", headers={**AUTH, "Accept": "application/json"})
     ids = sorted(json.loads(body)) if st == 200 else None
@@ -533,7 +560,7 @@ if __name__ == "__main__":
     elif phase == "wait":
         wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
-        {"services": lambda: (services(), profiles(), discovered()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
+        {"services": lambda: (services(), profiles(), discovered(), metrics()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended}[phase]()
     if failures:
         print(f"{len(failures)} check(s) failed in phase {phase}")
         sys.exit(1)

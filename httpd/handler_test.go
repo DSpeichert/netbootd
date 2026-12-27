@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DSpeichert/netbootd/config"
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/manifest"
+	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 )
 
@@ -144,5 +146,27 @@ func TestSpoofedRequestNotRecorded(t *testing.T) {
 	}
 	if list, _ := j.Get(events.Filter{Manifest: "m1"}); len(list) != 0 {
 		t.Errorf("spoofed request recorded: %+v", list)
+	}
+}
+
+func TestMetricsCounted(t *testing.T) {
+	srv, _ := newTestServer(t, "http://127.0.0.1:1/")
+	srv.Metrics = metrics.New(metrics.Gauges{})
+	get(srv, "/files/f.txt", "10.0.0.5:1234")
+	get(srv, "/files/f.txt?spoof=10.0.0.5", "10.0.0.99:1234") // spoofed: no event, but counted
+	get(srv, "/files/missing", "10.0.0.5:1234")
+	get(srv, "/x", "10.0.0.77:1234") // no manifest
+	w := httptest.NewRecorder()
+	srv.Metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	for _, want := range []string{
+		`netbootd_http_responses_total{code="200"} 2`,
+		`netbootd_http_responses_total{code="404"} 2`,
+		`netbootd_transfers_total{kind="localDir",protocol="http",result="ok"} 2`,
+		`netbootd_transfers_total{kind="none",protocol="http",result="error"} 2`,
+		`netbootd_transfer_bytes_total{kind="localDir",protocol="http"} 10`,
+	} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("missing %q in\n%s", want, w.Body)
+		}
 	}
 }

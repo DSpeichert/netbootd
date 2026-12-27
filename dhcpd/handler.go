@@ -12,6 +12,7 @@ import (
 	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
 	mfest "github.com/DSpeichert/netbootd/manifest"
+	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"github.com/insomniacslk/dhcp/iana"
@@ -41,6 +42,7 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 		server.logger.Error().
 			Int("opcode", int(req.OpCode)).
 			Msg("unsupported opcode")
+		server.Metrics.DHCPIgnored("unsupported")
 		return
 	}
 
@@ -58,11 +60,13 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 	case dhcpv4.MessageTypeRequest:
 		resp.UpdateOption(dhcpv4.OptMessageType(dhcpv4.MessageTypeAck))
 	case dhcpv4.MessageTypeRelease:
+		server.Metrics.DHCPIgnored("unsupported")
 		return
 	default:
 		server.logger.Error().
 			Str("type", mt.String()).
 			Msg("unknown message type")
+		server.Metrics.DHCPIgnored("unsupported")
 		return
 	}
 
@@ -80,6 +84,7 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 			Err(err).
 			Int("ifIndex", ifIndex).
 			Msg("failed to find local interface")
+		server.Metrics.DHCPIgnored("no_interface")
 		resp = nil
 		goto response
 	}
@@ -90,6 +95,7 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 			Str("MAC", req.ClientHWAddr.String()).
 			Msg("ignore packet from unknown MAC")
 		server.noteUnknown(req, ifIndex)
+		server.Metrics.DHCPIgnored("unknown_mac")
 		resp = nil
 		goto response
 	}
@@ -100,6 +106,7 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 		!req.ServerIPAddr.Equal(localIp) {
 		server.logger.Trace().
 			Msg("requested server ID does not match this server's ID")
+		server.Metrics.DHCPIgnored("other_server")
 		resp = nil
 		goto response
 	} else {
@@ -241,8 +248,22 @@ response:
 				Err(err).
 				Str("peer", peer.String()).
 				Msg("conn.Write failed")
+			server.Metrics.DHCPIgnored("send_failed")
 		} else if manifest != nil {
 			server.Events.Add(dhcpEvent(manifest.ID, req, resp))
+			// Firmware getting a boot file starts a network boot, and so does
+			// iPXE unless it was just chainloaded (see metrics.IPXEBoot);
+			// renewals and replies without a boot file do not.
+			boot := metrics.NoBoot
+			if resp.BootFileNameOption() != "" {
+				switch {
+				case stringSlicesEqual(req.UserClass(), []string{"iPXE"}):
+					boot = metrics.IPXEBoot
+				case strings.HasPrefix(req.ClassIdentifier(), "PXEClient") || strings.HasPrefix(req.ClassIdentifier(), "HTTPClient"):
+					boot = metrics.FirmwareBoot
+				}
+			}
+			server.Metrics.DHCPReply(manifest.ID, resp.MessageType().String(), boot)
 		}
 
 	} else {

@@ -2,6 +2,7 @@ package syslogd
 
 import (
 	"github.com/DSpeichert/netbootd/events"
+	"github.com/DSpeichert/netbootd/metrics"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -18,6 +19,8 @@ type Server struct {
 	ch     syslog.LogPartsChannel
 	// Events, if set, records messages from known machines.
 	Events *events.Journal
+	// Metrics, if set, counts what the server does.
+	Metrics *metrics.Metrics
 }
 
 func NewServer(store store.Store) (server *Server, err error) {
