@@ -1,6 +1,6 @@
 """Assertions for the netbootd end-to-end test; run by run.sh inside the test namespace.
 
-Usage: checks.py services | persistence | mark <name> | wait <name> <query> <secs> | chain | boot | suspended | uefi | pxe
+Usage: checks.py services | persistence | relay | mark <name> | wait <name> <query> <secs> | chain | boot | suspended | uefi | pxe
 
 Standard library only. Talks to netbootd at 10.99.0.1 and sends "probe" traffic
 from 10.99.0.50 (the probe manifest's address). E2E_WORK is the run's work
@@ -22,6 +22,7 @@ PROBE = "10.99.0.50"
 CLIENT_IP = "10.99.0.101"
 CLIENT_MAC = bytes.fromhex("525400000001")
 HTTP_PORT, API_PORT, SYSLOG_PORT = 8080, 8081, 514
+RELAY_TARGET = "10.99.0.2"  # an address of netbootd's that the relay sends to (run.sh adds it to br0)
 AUTH = {"Authorization": "Bearer e2e-secret"}
 WORK = os.environ["E2E_WORK"]
 REPO = os.environ["E2E_REPO"]
@@ -124,6 +125,42 @@ def dhcp_discover(vendor, userclass=None, arch=None, mac=None, hostname=None, pr
         i += 2 + b[i + 1]
     o["file"] = b[108:236].split(b"\0")[0]
     return socket.inet_ntoa(b[16:20]), o
+
+
+def dhcp_relayed(port, source_port_suboption, target=RELAY_TARGET):
+    """Sends client1's DISCOVER as a DHCP relay at the probe address would, from UDP port
+    port, to target (netbootd's third address); returns (yiaddr, giaddr, options dict,
+    the reply's source address) or None."""
+    xid = random.randint(0, 2**32 - 1)
+    relay = socket.inet_aton(PROBE)
+    pkt = struct.pack("!BBBBIHH4s4s4s4s16s64s128s", 1, 1, 6, 1, xid, 0, 0,
+                      b"\0" * 4, b"\0" * 4, b"\0" * 4, relay, CLIENT_MAC + b"\0" * 10, b"\0" * 64, b"\0" * 128)
+    vendor = b"PXEClient:Arch:00000:UNDI:002001"
+    opts = b"\x63\x82\x53\x63" + b"\x35\x01\x01" + b"\x37\x04\x01\x03\x42\x43" + bytes([60, len(vendor)]) + vendor
+    rai = b"\x01\x04eth9" + (b"\x13\x00" if source_port_suboption else b"")
+    opts += bytes([82, len(rai)]) + rai
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.bind((PROBE, port))
+    s.settimeout(3)
+    try:
+        s.sendto(pkt + opts + b"\xff", (target, 67))
+        while True:
+            b, frm = s.recvfrom(2048)
+            if struct.unpack("!I", b[4:8])[0] == xid:
+                break
+    except socket.timeout:
+        return None
+    finally:
+        s.close()
+    o, i = {}, 240
+    while i < len(b) and b[i] != 255:
+        if b[i] == 0:
+            i += 1
+            continue
+        o[b[i]] = b[i + 2:i + 2 + b[i + 1]]
+        i += 2 + b[i + 1]
+    return socket.inet_ntoa(b[16:20]), socket.inet_ntoa(b[24:28]), o, frm[0]
 
 
 def log_text():
@@ -284,6 +321,27 @@ def services():
     r = dhcp_discover("PXEClient:Arch:00000:UNDI:002001", None, 0, prl=b"\x01\x03")
     check("PXE ROM not asking for option 67: boot file in the BOOTP header only",
           r is not None and r[1]["file"] == b"undionly.kpxe" and 67 not in r[1], r and (r[1]["file"], r[1].get(67)))
+
+    print("# DHCP relay")
+    r = dhcp_relayed(6767, True)
+    check("relay with the Relay Source Port sub-option (RFC 8357) gets the offer on its own port", r is not None, "no reply on 6767")
+    if r:
+        yiaddr, giaddr, o, src = r
+        check("relayed offer: client address, giaddr kept", yiaddr == CLIENT_IP and giaddr == PROBE, (yiaddr, giaddr))
+        check("relayed offer: option 82 echoed", o.get(82, b"").startswith(b"\x01\x04eth9"), o.get(82))
+        # netbootd runs with -a 10.99.0.1, where TFTP and HTTP listen: that wins over
+        # the address the relay sent to (which it answers as without -a).
+        check("relayed offer: netbootd answers as its -a address, not the one the relay sent to",
+              o.get(54) == socket.inet_aton(SERVER) and o.get(66, b"").rstrip(b"\0") == SERVER.encode(),
+              (o.get(54), o.get(66)))
+        check("relayed offer: sent from the address the relay sent to, also with -a and -i", src == RELAY_TARGET, src)
+    # Without the sub-option the offer goes to giaddr:67: the probe address is
+    # netbootd's own, so netbootd's own socket gets it, and drops it as a reply.
+    before = log_text().count("unsupported opcode")
+    r = dhcp_relayed(6768, False)
+    time.sleep(0.5)
+    check("relay without the sub-option: offer sent to its port 67 (netbootd got its own reply), not to its source port",
+          r is None and log_text().count("unsupported opcode") == before + 1, (r, before))
 
     print("# Syslog")
     tag = "E2E-%d" % random.randint(0, 1 << 30)
@@ -447,6 +505,25 @@ def metrics():
     check("metrics count what the checks above did", not low, low)
     st, _, _ = req("GET", API_PORT, "/metrics")
     check("metrics need authorization", st == 403, st)
+
+
+def relay():
+    """Relayed requests with netbootd run without -a and -i: answered as, and from, the address
+    the relay sent to if it is netbootd's; as the interface's first one otherwise."""
+    print("# DHCP relay, without -a and -i")
+    r = dhcp_relayed(6767, True)
+    check("relayed offer without -a: answered as the address the relay sent to",
+          r is not None and r[2].get(54) == socket.inet_aton(RELAY_TARGET) and r[2].get(66, b"").rstrip(b"\0") == RELAY_TARGET.encode(),
+          r and (r[2].get(54), r[2].get(66)))
+    check("relayed offer without -a: sent from the address the relay sent to", r is not None and r[3] == RELAY_TARGET, r and r[3])
+    r = dhcp_relayed(6767, True, "10.98.0.1")
+    check("relayed to a service address on another interface: answered as and from it",
+          r is not None and r[2].get(54) == socket.inet_aton("10.98.0.1") and r[2].get(66, b"").rstrip(b"\0") == b"10.98.0.1"
+          and r[3] == "10.98.0.1", r and (r[2].get(54), r[2].get(66), r[3]))
+    r = dhcp_relayed(6767, True, "10.99.0.255")
+    check("relayed to the subnet broadcast: answered as the interface's first address, not the broadcast one",
+          r is not None and r[2].get(54) == socket.inet_aton(SERVER) and r[2].get(66, b"").rstrip(b"\0") == SERVER.encode(),
+          r and (r[2].get(54), r[2].get(66)))
 
 
 def persistence():
@@ -622,7 +699,7 @@ if __name__ == "__main__":
     elif phase == "wait":
         wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
-        {"services": lambda: (services(), profiles(), discovered(), metrics()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi, "pxe": pxe}[phase]()
+        {"services": lambda: (services(), profiles(), discovered(), metrics()), "persistence": persistence, "relay": relay, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi, "pxe": pxe}[phase]()
     if failures:
         print(f"{len(failures)} check(s) failed in phase {phase}")
         sys.exit(1)

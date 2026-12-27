@@ -2,6 +2,7 @@ package dhcpd
 
 import (
 	"github.com/DSpeichert/netbootd/metrics"
+	"golang.org/x/net/ipv4"
 	"net"
 	"strings"
 	"testing"
@@ -186,5 +187,61 @@ func TestUBootCountedAsBoot(t *testing.T) {
 	s.setBootFile(os, resp, &mfest.Manifest{BootFilename: "boot.scr"}, net.ParseIP("10.0.0.1"))
 	if got := bootKind(os, resp); got != metrics.NoBoot {
 		t.Errorf("installed OS on an ipxe: false manifest: %v", got)
+	}
+}
+
+func TestRelayPeer(t *testing.T) {
+	relay := net.ParseIP("10.1.0.1")
+	src := &net.UDPAddr{IP: relay, Port: 6767}
+	plain := request(t, "PXEClient", "", nil)
+	plain.GatewayIPAddr = relay
+	if p := relayPeer(plain, src); !p.IP.Equal(relay) || p.Port != 67 {
+		t.Errorf("relay without source port sub-option: %v", p)
+	}
+	withPort := request(t, "PXEClient", "", nil)
+	withPort.GatewayIPAddr = relay
+	withPort.UpdateOption(dhcpv4.OptRelayAgentInfo(
+		dhcpv4.OptGeneric(dhcpv4.AgentCircuitIDSubOption, []byte("eth9")),
+		dhcpv4.OptGeneric(dhcpv4.RelaySourcePortSubOption, nil)))
+	if p := relayPeer(withPort, src); !p.IP.Equal(relay) || p.Port != 6767 {
+		t.Errorf("RFC 8357 relay: %v", p)
+	}
+	resp, _ := dhcpv4.NewReplyFromRequest(withPort)
+	if rai := resp.RelayAgentInfo(); rai == nil || string(rai.Get(dhcpv4.AgentCircuitIDSubOption)) != "eth9" {
+		t.Errorf("option 82 not echoed: %v", resp.Options)
+	}
+}
+
+func TestRelayedTo(t *testing.T) {
+	relayed := request(t, "PXEClient", "", nil)
+	relayed.GatewayIPAddr = net.ParseIP("10.1.0.1")
+	local := request(t, "PXEClient", "", nil)
+	at := func(ip string) *ipv4.ControlMessage { return &ipv4.ControlMessage{Dst: net.ParseIP(ip), IfIndex: 2} }
+	saved := hostAddrs
+	defer func() { hostAddrs = saved }()
+	hostAddrs = func() ([]net.IP, error) {
+		return []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("10.0.0.1"), net.ParseIP("10.0.0.2"),
+			net.ParseIP("10.9.0.1"), net.ParseIP("fe80::1")}, nil
+	}
+	for _, c := range []struct {
+		name string
+		req  *dhcpv4.DHCPv4
+		oob  *ipv4.ControlMessage
+		want string
+	}{
+		{"relayed to netbootd", relayed, at("10.0.0.2"), "10.0.0.2"},
+		{"relayed, broadcast", relayed, at("255.255.255.255"), ""},
+		{"relayed, subnet broadcast", relayed, at("10.0.0.255"), ""},
+		{"relayed to another interface's address", relayed, at("10.9.0.1"), "10.9.0.1"},
+		{"relayed to loopback", relayed, at("127.0.0.1"), ""},
+		{"relayed to an address not ours", relayed, at("10.7.0.1"), ""},
+		{"relayed, no destination", relayed, &ipv4.ControlMessage{IfIndex: 2}, ""},
+		{"relayed, no control message", relayed, nil, ""},
+		{"not relayed", local, at("10.0.0.2"), ""},
+	} {
+		got := relayedTo(c.req, c.oob)
+		if (c.want == "" && got != nil) || (c.want != "" && !got.Equal(net.ParseIP(c.want))) {
+			t.Errorf("%s: %v", c.name, got)
+		}
 	}
 }
