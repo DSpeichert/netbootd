@@ -10,7 +10,9 @@ directory, E2E_REPO the repository root.
 import http.client
 import json
 import os
+import pty
 import random
+import select
 import re
 import socket
 import struct
@@ -624,6 +626,49 @@ def ctl():
     check("ctl drops terminal control characters from what machines sent", mine and "\x1b" not in mine[0] and "\x07" not in mine[0], mine)
 
 
+def dashboard():
+    """Runs netbootd dashboard in a pseudo-terminal: it must draw netbootd's status and
+    manifests, switch tabs on keys, and quit on q."""
+    print("# netbootd dashboard")
+    master, slave = pty.openpty()
+    e = {k: v for k, v in os.environ.items() if not k.startswith("NETBOOTD_")}
+    e.update({"NETBOOTD_API_URL": f"http://{SERVER}:{API_PORT}", "NETBOOTD_AUTHORIZATION": AUTH["Authorization"],
+              "TERM": "xterm-256color", "COLUMNS": "160", "LINES": "40"})
+    p = subprocess.Popen([NETBOOTD, "dashboard"], stdin=slave, stdout=slave, stderr=slave, env=e, cwd=WORK, close_fds=True)
+    os.close(slave)
+    import fcntl
+    import termios
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+    out = b""
+
+    def read_until(text, secs):
+        nonlocal out
+        deadline = time.time() + secs
+        while time.time() < deadline and text not in out:
+            r, _, _ = select.select([master], [], [], 0.2)
+            if r:
+                try:
+                    out += os.read(master, 65536)
+                except OSError:
+                    break
+        return text in out
+
+    drawn = read_until(b"client1", 10) and b"manifests" in out
+    check("dashboard draws the status and the manifests", drawn, out[-400:])
+    os.write(master, b"2")
+    check("dashboard: 2 shows discovered clients", read_until(b"No DHCP clients", 5) or read_until(b"VENDOR CLASS", 1), out[-300:])
+    os.write(master, b"4")
+    check("dashboard: 4 shows the configuration, token left out", read_until(b"Read only", 5) and b"e2e-secret" not in out, out[-300:])
+    os.write(master, b"q")
+    try:
+        rc = p.wait(5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        rc = None
+    os.close(master)
+    check("dashboard quits on q", rc == 0, rc)
+
+
 def metrics():
     print("# Metrics")
     st, hdr, body = req("GET", API_PORT, "/metrics", headers=AUTH)
@@ -848,7 +893,7 @@ if __name__ == "__main__":
     elif phase == "wait":
         wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
-        {"services": lambda: (services(), profiles(), discovered(), ctl(), metrics()), "persistence": persistence, "relay": relay, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi, "pxe": pxe}[phase]()
+        {"services": lambda: (services(), profiles(), discovered(), ctl(), dashboard(), metrics()), "persistence": persistence, "relay": relay, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi, "pxe": pxe}[phase]()
     if failures:
         print(f"{len(failures)} check(s) failed in phase {phase}")
         sys.exit(1)

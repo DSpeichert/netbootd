@@ -514,8 +514,8 @@ Without `--config`, the config file `netbootd.yml` (or `netbootd.yaml`) is read 
 `$HOME/.config/netbootd/` and the current directory that has one. Other formats need `--config` (its extension picks
 the format). A config file that is given or found but cannot be read or parsed is an error, as running without it
 (without its API token, say) would be worse. One there that this user may not read (or whose directory they may not
-search) stops the server; `netbootd ctl` reads the next one found instead (such as the user's
-own `~/.config/netbootd/netbootd.yml` when the server's in `/etc/netbootd/` is not theirs), or, with none, says so and goes
+search) stops the server; `netbootd ctl` and `netbootd dashboard` read the next one found instead (such as the user's
+own `~/.config/netbootd/netbootd.yml` when the server's in `/etc/netbootd/` is not theirs), or, with none, say so and go
 on without one.
 
 `--address` sets the IP that TFTP, HTTP, Syslog and the API bind to, and that DHCP announces as the server
@@ -551,6 +551,26 @@ for the API it is for: `ctl.authorization` for `ctl.url`, and `api.authorization
 server's own API. So on the server's host its netbootd.yml is enough, and a token in it is not sent to an API named by
 `--api-url` or `$NETBOOTD_API_URL`. `--ca-cert` names a PEM file of CA certificates to trust for an https API; the
 client does not use `$HTTP_PROXY`. A request times out after 30 seconds (a long poll, its wait more).
+
+## Dashboard
+
+`netbootd dashboard` is an interactive terminal dashboard of a running netbootd, through its API, found (with its
+token) as for `netbootd ctl`. It shows the server's status and four tabs (`1`-`4`, or tab):
+
+* **Manifests**: `enter` opens one: its effective form and its events as they come (`L`: its syslog lines instead;
+  `f` stops or resumes following; it closes if the manifest is deleted). `s` suspends or unsuspends its boot, `e`
+  edits it in `$VISUAL` or `$EDITOR` (`vi` by default), `n` makes a new one from a template (left as it is, nothing is
+  made; one of an ID that exists is refused), `d` deletes it (after `y`). An edit the server refuses is kept: `E` opens
+  it again (its temporary file is removed once saved, replaced or on quit).
+* **Discovered**: DHCP clients no manifest has. `a` (or `enter`) attaches one to a profile: `←`/`→` picks the profile,
+  whose pool's next free address is filled in, and can be replaced by one typed in; the ID and hostname default as
+  for `POST /api/discovered/{mac}/attach`. `f` forgets one.
+* **Profiles**: `e` edits, `n` makes, `d` deletes.
+* **Config**: the server's configuration, as `GET /api/status` shows it, read only: change netbootd.yml or the flags
+  on the server and restart it.
+
+The lists refresh every 3 seconds (`r`: now); `q` quits. Text that machines sent is shown without control and format
+characters.
 
 ## Manifest store
 
