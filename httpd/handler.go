@@ -1,14 +1,17 @@
 package httpd
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strconv"
 
+	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/serve"
 )
 
@@ -66,8 +69,12 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Msg("incoming HTTP request")
 
 	manifestRaddr := raddr
+	// A spoofed request is someone else asking on the machine's behalf: it is
+	// served but not recorded in the machine's events.
+	spoofed := false
 	spoofIPs, ok := r.URL.Query()["spoof"]
 	if ok && len(spoofIPs[0]) > 0 {
+		spoofed = true
 		manifestRaddr = net.ParseIP(spoofIPs[0])
 		if manifestRaddr == nil {
 			http.Error(w, "unable to determine host address: invalid ip: "+spoofIPs[0], http.StatusBadRequest)
@@ -115,6 +122,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Int("status", status).
 			Msg("cannot serve request")
 		http.Error(w, http.StatusText(status), status)
+		if !spoofed {
+			h.record(manifest.ID, r, raddr, "", status, 0, err)
+		}
 		return
 	}
 
@@ -123,10 +133,50 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Str("kind", string(file.Kind)).
 		Msg("resolved request")
 
+	rec := &statusRecorder{ResponseWriter: w}
+	w = rec
+	defer func() {
+		// ReverseProxy panics with http.ErrAbortHandler when copying the
+		// body fails; record that too, then let net/http handle the panic.
+		p := recover()
+		err := rec.err
+		if p != nil && err == nil {
+			err = fmt.Errorf("aborted: %v", p)
+		}
+		status := rec.status()
+		if p != nil && rec.code == 0 {
+			status = 0 // nothing was sent: the client got no status
+		}
+		event := h.server.logger.Info()
+		msg := "transfer finished"
+		if err != nil {
+			event, msg = h.server.logger.Error().Err(err), "transfer failed"
+		}
+		event.
+			Str("path", r.RequestURI).
+			Str("client", raddr.String()).
+			Str("manifest_for", manifestRaddr.String()).
+			Str("kind", string(file.Kind)).
+			Int("status", status).
+			Int64("sent", rec.written).
+			Msg(msg)
+		if !spoofed {
+			h.record(manifest.ID, r, raddr, file.Kind, status, rec.written, err)
+		}
+		if p != nil {
+			panic(p)
+		}
+	}()
 	if file.Kind == serve.KindProxy {
 		// Resolve already validated the proxy URL, so the director cannot fail.
 		director, _ := file.Mount.ProxyDirector()
-		rp := httputil.ReverseProxy{Director: director}
+		rp := httputil.ReverseProxy{
+			Director: director,
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				rec.err = err // the default handler writes 502 but keeps no error
+				w.WriteHeader(http.StatusBadGateway)
+			},
+		}
 		rp.ServeHTTP(w, r)
 	} else {
 		defer file.Body.Close()
@@ -137,11 +187,91 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		http.ServeContent(w, r, name, file.ModTime, file.Body)
 	}
-
-	h.server.logger.Info().
-		Str("path", r.RequestURI).
-		Str("client", raddr.String()).
-		Str("manifest_for", manifestRaddr.String()).
-		Str("kind", string(file.Kind)).
-		Msg("request handled")
 }
+
+func (h Handler) record(manifestID string, r *http.Request, client net.IP, kind serve.Kind, status int, sent int64, err error) {
+	fields := map[string]string{
+		"path":   r.URL.Path,
+		"status": strconv.Itoa(status),
+		"sent":   strconv.FormatInt(sent, 10),
+		"client": client.String(),
+	}
+	if kind != "" {
+		fields["kind"] = string(kind)
+	}
+	if err != nil {
+		fields["error"] = err.Error()
+	}
+	h.server.Events.Add(events.Event{Manifest: manifestID, Type: events.TypeHTTP, Message: r.URL.Path, Fields: fields})
+}
+
+// statusRecorder notes the status code, body size and first write error of a
+// response.
+type statusRecorder struct {
+	http.ResponseWriter
+	code    int
+	written int64
+	err     error
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	// Informational responses (e.g. 103 Early Hints relayed by ReverseProxy)
+	// precede the real status.
+	if s.code == 0 && code >= 200 {
+		s.code = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(b []byte) (int, error) {
+	if s.code == 0 {
+		s.code = http.StatusOK
+	}
+	n, err := s.ResponseWriter.Write(b)
+	s.written += int64(n)
+	if err != nil && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
+// ReadFrom keeps the underlying writer's fast path (sendfile for files served
+// by http.ServeContent).
+func (s *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	if s.code == 0 {
+		s.code = http.StatusOK
+	}
+	var n int64
+	var err error
+	if rf, ok := s.ResponseWriter.(io.ReaderFrom); ok {
+		n, err = rf.ReadFrom(src)
+	} else {
+		n, err = io.Copy(struct{ io.Writer }{s.ResponseWriter}, src)
+	}
+	s.written += n
+	if err != nil && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
+func (s *statusRecorder) status() int {
+	if s.code == 0 {
+		return http.StatusOK
+	}
+	return s.code
+}
+
+// Hijack is used by ReverseProxy for upgraded (101) connections, whose status
+// line it then writes to the connection itself.
+func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(s.ResponseWriter).Hijack()
+	if err == nil && s.code == 0 {
+		s.code = http.StatusSwitchingProtocols
+	}
+	return conn, rw, err
+}
+
+// Unwrap lets http.ResponseController (used by ReverseProxy to flush) reach the
+// underlying writer.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }

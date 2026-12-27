@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/DSpeichert/netbootd/dhcpd/arp"
+	"github.com/DSpeichert/netbootd/events"
 	mfest "github.com/DSpeichert/netbootd/manifest"
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"golang.org/x/net/ipv4"
@@ -236,12 +237,35 @@ response:
 				Err(err).
 				Str("peer", peer.String()).
 				Msg("conn.Write failed")
+		} else if manifest != nil {
+			server.Events.Add(dhcpEvent(manifest.ID, req, resp))
 		}
 
 	} else {
 		server.logger.Trace().
 			Msg("dropping request because response is nil")
 	}
+}
+
+// dhcpEvent describes a reply that was sent, e.g. "OFFER 10.0.0.5 boot.ipxe".
+func dhcpEvent(manifestID string, req, resp *dhcpv4.DHCPv4) events.Event {
+	fields := map[string]string{
+		"messageType": resp.MessageType().String(),
+		"ip":          resp.YourIPAddr.String(),
+		"mac":         req.ClientHWAddr.String(),
+	}
+	msg := resp.MessageType().String() + " " + resp.YourIPAddr.String()
+	if bootFile := resp.BootFileNameOption(); bootFile != "" {
+		fields["bootFile"] = bootFile
+		msg += " " + bootFile
+	}
+	if uc := req.UserClass(); len(uc) > 0 {
+		fields["userClass"] = strings.Join(uc, ",")
+	}
+	if vc := req.ClassIdentifier(); vc != "" {
+		fields["vendorClass"] = vc
+	}
+	return events.Event{Manifest: manifestID, Type: events.TypeDHCP, Message: msg, Fields: fields}
 }
 
 func stringSlicesEqual(a, b []string) bool {

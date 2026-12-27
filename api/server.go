@@ -3,12 +3,14 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/manifest"
 	"github.com/DSpeichert/netbootd/store"
 	// storepkg is an alias for the same package: NewServer's "store" parameter
@@ -27,6 +29,9 @@ type Server struct {
 
 	logger zerolog.Logger
 	store  store.Store
+	// Events backs the events and logs endpoints and records self calls.
+	// Without it those endpoints answer 404.
+	Events *events.Journal
 }
 
 // NewServer set up HTTP API server instance
@@ -173,93 +178,45 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 			http.Error(w, "error forgetting manifest: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		server.Events.Forget(vars["id"])
 
 		w.WriteHeader(http.StatusNoContent)
 	}).Methods("DELETE")
 
 	// GET|POST /api/self/suspend-boot
 	r.HandleFunc("/api/self/suspend-boot", func(w http.ResponseWriter, r *http.Request) {
-		var ipStr string
-		if queryFirst(r, "spoof") != "" {
-			if authorization != r.Header.Get("Authorization") {
-				http.Error(w, "Forbidden", http.StatusForbidden)
-				return
-			}
-			ipStr = queryFirst(r, "spoof")
-		} else {
-			ipStr, _, _ = net.SplitHostPort(r.RemoteAddr)
-		}
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			http.Error(w, "could not determine host's ip: invalid ip: "+ipStr, http.StatusInternalServerError)
-			return
-		}
-
-		m := server.store.FindByIP(ip)
+		m, spoofed := server.selfManifest(w, r, authorization)
 		if m == nil {
-			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
 		if err := server.store.SetSuspended(m.ID, true); err != nil {
 			http.Error(w, "error suspending boot: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		server.Events.Add(selfEvent(m.ID, events.TypeSuspend, "boot suspended", r, spoofed))
 
 		w.WriteHeader(http.StatusOK)
 	}).Methods("GET", "POST")
 
 	// GET|POST /api/self/unsuspend-boot
 	r.HandleFunc("/api/self/unsuspend-boot", func(w http.ResponseWriter, r *http.Request) {
-		var ipStr string
-		if queryFirst(r, "spoof") != "" {
-			if authorization != r.Header.Get("Authorization") {
-				http.Error(w, "Forbidden", http.StatusForbidden)
-				return
-			}
-			ipStr = queryFirst(r, "spoof")
-		} else {
-			ipStr, _, _ = net.SplitHostPort(r.RemoteAddr)
-		}
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			http.Error(w, "could not determine host's ip: invalid ip: "+ipStr, http.StatusInternalServerError)
-			return
-		}
-
-		m := server.store.FindByIP(ip)
+		m, spoofed := server.selfManifest(w, r, authorization)
 		if m == nil {
-			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
 		if err := server.store.SetSuspended(m.ID, false); err != nil {
 			http.Error(w, "error unsuspending boot: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		server.Events.Add(selfEvent(m.ID, events.TypeUnsuspend, "boot unsuspended", r, spoofed))
 
 		w.WriteHeader(http.StatusOK)
 	}).Methods("GET", "POST")
 
 	// GET /api/self/manifest
 	r.HandleFunc("/api/self/manifest", func(w http.ResponseWriter, r *http.Request) {
-		var ipStr string
-		if queryFirst(r, "spoof") != "" {
-			if authorization != r.Header.Get("Authorization") {
-				http.Error(w, "Forbidden", http.StatusForbidden)
-				return
-			}
-			ipStr = queryFirst(r, "spoof")
-		} else {
-			ipStr, _, _ = net.SplitHostPort(r.RemoteAddr)
-		}
-		ip := net.ParseIP(ipStr)
-		if ip == nil {
-			http.Error(w, "could not determine host's ip: invalid ip: "+ipStr, http.StatusInternalServerError)
-			return
-		}
-
-		m := server.store.FindByIP(ip)
+		m, _ := server.selfManifest(w, r, authorization)
 		if m == nil {
-			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
 		var b []byte
@@ -277,6 +234,55 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 		}
 		w.WriteHeader(http.StatusOK)
 		w.Write(b)
+	}).Methods("GET")
+
+	// GET|POST /api/self/report?status=...
+	r.HandleFunc("/api/self/report", func(w http.ResponseWriter, r *http.Request) {
+		status := queryFirst(r, "status")
+		if status == "" || len(status) > maxReportLength {
+			http.Error(w, fmt.Sprintf("status parameter must have 1 to %d bytes", maxReportLength), http.StatusBadRequest)
+			return
+		}
+		m, spoofed := server.selfManifest(w, r, authorization)
+		if m == nil {
+			return
+		}
+		server.Events.Add(selfEvent(m.ID, events.TypeReport, status, r, spoofed))
+		w.WriteHeader(http.StatusOK)
+	}).Methods("GET", "POST")
+
+	// GET /api/manifests/{id}/events
+	r.HandleFunc("/api/manifests/{id}/events", func(w http.ResponseWriter, r *http.Request) {
+		if authorization != r.Header.Get("Authorization") {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		list, ok := server.queryEvents(w, r, nil)
+		if !ok {
+			return
+		}
+		writeMarshalled(w, r, list)
+	}).Methods("GET")
+
+	// GET /api/manifests/{id}/logs
+	r.HandleFunc("/api/manifests/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		if authorization != r.Header.Get("Authorization") {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		list, ok := server.queryEvents(w, r, []string{events.TypeSyslog})
+		if !ok {
+			return
+		}
+		if strings.Contains(r.Header.Get("Accept"), "application/json") {
+			writeMarshalled(w, r, list)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		for _, e := range list {
+			w.Write([]byte(formatLogLine(e)))
+		}
 	}).Methods("GET")
 
 	return server, nil

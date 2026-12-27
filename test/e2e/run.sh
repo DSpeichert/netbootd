@@ -238,7 +238,17 @@ if [ "$BOOT" = 1 ]; then
 
 	log "booting client1: QEMU iPXE -> boot.ipxe -> Alpine (up to ${BOOT_TIMEOUT}s)"
 	checks mark boot
+	# Long-poll the events API, as a provisioning script would, from before power-on.
+	# Not through nsx: $! must be python itself, so that kill below reaches it.
+	ip netns exec "$NS" env E2E_WORK="$WORK" E2E_REPO="$REPO" python3 -I "$HERE/checks.py" \
+		wait boot "type=http&message=/alpine/initramfs-virt" "$BOOT_TIMEOUT" &
+	WAITER=$!
 	boot boot "$BOOT_TIMEOUT" "$WORK/boot.serial" 'udhcpc: lease of'
+	# The poll should have returned during the boot; don't sit out its timeout
+	# if the boot ended early (QEMU failed). checks.py reports a missing result.
+	for _ in $(seq 1 15); do kill -0 "$WAITER" 2>/dev/null || break; sleep 1; done
+	kill "$WAITER" 2>/dev/null || true
+	wait "$WAITER" 2>/dev/null || true
 	checks boot
 
 	log "booting client1 with boot suspended (must not get a boot file)"

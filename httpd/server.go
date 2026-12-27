@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/DSpeichert/netbootd/config"
+	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/store"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -19,6 +20,8 @@ type Server struct {
 	store    store.Store
 	rootPath string
 	hints    config.ServerHints
+	// Events, if set, records every request for a known machine.
+	Events *events.Journal
 }
 
 func NewServer(store store.Store, rootPath string, hints config.ServerHints) (server *Server, err error) {
