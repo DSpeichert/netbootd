@@ -47,6 +47,24 @@ netbootd can serve local files using the `path.localDir` configuration option.
 netbootd also contains a bundled version of [iPXE](https://ipxe.org/), which allows
 downloading (typically) kernel and initrd over HTTP instead of TFTP.
 
+Limits, so that no client (all of these are unauthenticated) can tie the server up:
+
+* TFTP: at most 128 transfers at a time, 8 per client address; a request over either gets the error `server busy`
+  (and is logged, not added to the machine's events). A client that stops answering is given up on after 3 retries
+  of 2 s. A proxy mount's upstream has 10 s to connect and 15 s to send its headers, and a transfer ends when its
+  body sends nothing for 30 s. TFTP addresses can be forged, so a flood of requests with one machine's address can
+  keep that machine's slots busy for as long as it lasts: boot it over HTTP (iPXE) where that matters.
+* HTTP: at most 512 connections, 32 per client address (more are closed at once, logged at most every 10 s). A
+  client that stops reading is dropped after 30 s; one that keeps reading may take as long as it needs. Request
+  headers must arrive within 10 s. A proxy mount's upstream has the same limits as for TFTP: 10 s to connect, 15 s
+  to send its headers, and a request ends when its body sends nothing for 30 s. A connection upgraded through a
+  proxy mount (101 Switching Protocols) has no time limit; only the connection caps bound it.
+
+The caps can be changed in netbootd.yml: `tftp.maxTransfers`, `tftp.maxTransfersPerIP`, `http.maxConns`,
+`http.maxConnsPerIP`, `syslog.maxConns` and `syslog.maxConnsPerIP` (see the sample `netbootd.yml`). Raise the TFTP ones
+for many machines booting at once over plain TFTP, since PXE ROMs usually do not retry after `server busy`, and the
+HTTP per-address one for clients behind one NAT address.
+
 ### Boot files by client
 
 With `ipxe: true`, a client that is not iPXE gets the bundled iPXE build for its architecture (DHCP option 93):
@@ -84,7 +102,9 @@ port 67 only from the local segment and your relays.
 
 netbootd includes a syslog server to allow collecting and displaying a machine's logs during installation.
 Messages from the address of a manifest are kept with that manifest's events and can be read over the API
-(`GET /api/manifests/{id}/logs`).
+(`GET /api/manifests/{id}/logs`). It takes RFC 3164 and RFC 5424 messages over UDP and TCP (one per line, or with
+RFC 6587 octet counting, up to 64 KiB). TCP connections are closed after an hour without data, and limited to
+256 at a time, 8 per client address (`syslog.maxConns`, `syslog.maxConnsPerIP`).
 
 ## Events
 
@@ -516,7 +536,11 @@ the format). A config file that is given or found but cannot be read or parsed i
 (without its API token, say) would be worse. One there that this user may not read (or whose directory they may not
 search) stops the server; `netbootd ctl` and `netbootd dashboard` read the next one found instead (such as the user's
 own `~/.config/netbootd/netbootd.yml` when the server's in `/etc/netbootd/` is not theirs), or, with none, say so and go
-on without one.
+on without one. `netbootd ctl` and `netbootd dashboard` also skip a netbootd.yml found this way that someone other
+than them or root owns, or that others (or a group other than their own) may write: it names the API that a token
+given with `--authorization` or `$NETBOOTD_AUTHORIZATION` is sent to, so one planted in a shared directory must not
+be read. They say so on stderr, and read the next one found. `--config` is read as given, and the server reads the
+file it finds whoever owns it.
 
 `--address` sets the IP that TFTP, HTTP, Syslog and the API bind to, and that DHCP announces as the server
 identifier. DHCP itself always listens on `0.0.0.0:67` (clients without an address broadcast), bound to the interface

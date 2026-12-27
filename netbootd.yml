@@ -29,6 +29,19 @@ api:
 
 http:
   port: 8080
+  # Caps on open connections, in total and per client address.
+  #maxConns: 512
+  #maxConnsPerIP: 32
+
+# Caps on concurrent TFTP transfers, in total and per client address.
+#tftp:
+#  maxTransfers: 128
+#  maxTransfersPerIP: 8
+
+# Caps on syslog TCP connections, in total and per client address.
+#syslog:
+#  maxConns: 256
+#  maxConnsPerIP: 8
 
 # Manifest store. The store always holds the working set consulted while a host
 # boots (including runtime enable/disable). "memory" (the default) is ephemeral;

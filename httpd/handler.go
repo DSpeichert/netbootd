@@ -2,6 +2,7 @@ package httpd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,8 +11,11 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/DSpeichert/netbootd/events"
+	"github.com/DSpeichert/netbootd/internal/idle"
 	"github.com/DSpeichert/netbootd/serve"
 	"github.com/DSpeichert/netbootd/store"
 )
@@ -142,9 +146,12 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Str("kind", string(file.Kind)).
 		Msg("resolved request")
 
-	rec := &statusRecorder{ResponseWriter: w}
+	rec := &statusRecorder{ResponseWriter: w, writeTimeout: h.server.writeTimeout}
 	w = rec
 	defer func() {
+		// What is still buffered (and a chunked body's end) is written
+		// after the handler returns: give it the time a write gets.
+		rec.extendDeadline()
 		// ReverseProxy panics with http.ErrAbortHandler when copying the
 		// body fails; record that too, then let net/http handle the panic.
 		p := recover()
@@ -181,8 +188,23 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if file.Kind == serve.KindProxy {
 		// Resolve already validated the proxy URL, so the director cannot fail.
 		director, _ := file.Mount.ProxyDirector()
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		r = r.WithContext(ctx)
 		rp := httputil.ReverseProxy{
-			Director: director,
+			Director:  director,
+			Transport: h.server.proxyTransport,
+			// An upstream that stops sending mid-body ends the request.
+			// (Not an upgraded connection's: ReverseProxy needs its body
+			// writable, and copies it both ways itself. An upgraded
+			// connection has no deadline, as before: only the connection
+			// caps bound it.)
+			ModifyResponse: func(resp *http.Response) error {
+				if resp.StatusCode != http.StatusSwitchingProtocols {
+					resp.Body = idle.NewReadCloser(resp.Body, h.server.proxyIdle, cancel)
+				}
+				return nil
+			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 				rec.err = err // the default handler writes 502 but keeps no error
 				w.WriteHeader(http.StatusBadGateway)
@@ -226,6 +248,8 @@ type statusRecorder struct {
 	code    int
 	written int64
 	err     error
+
+	writeTimeout time.Duration
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
@@ -234,6 +258,9 @@ func (s *statusRecorder) WriteHeader(code int) {
 	if s.code == 0 && code >= 200 {
 		s.code = code
 	}
+	// net/http writes a 1xx (103 Early Hints relayed from an upstream)
+	// at once, possibly long after the request came in.
+	s.extendDeadline()
 	s.ResponseWriter.WriteHeader(code)
 }
 
@@ -241,6 +268,7 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	if s.code == 0 {
 		s.code = http.StatusOK
 	}
+	s.extendDeadline()
 	n, err := s.ResponseWriter.Write(b)
 	s.written += int64(n)
 	if err != nil && s.err == nil {
@@ -249,24 +277,38 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// ReadFrom keeps the underlying writer's fast path (sendfile for files served
-// by http.ServeContent).
+// ReadFrom copies in chunks through Write, not with sendfile, so that each
+// chunk moves the write deadline on.
 func (s *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
 	if s.code == 0 {
 		s.code = http.StatusOK
 	}
-	var n int64
-	var err error
-	if rf, ok := s.ResponseWriter.(io.ReaderFrom); ok {
-		n, err = rf.ReadFrom(src)
-	} else {
-		n, err = io.Copy(struct{ io.Writer }{s.ResponseWriter}, src)
-	}
-	s.written += n
+	// Copied in chunks through Write, not with the underlying writer's
+	// ReadFrom (sendfile): each chunk moves the write deadline on, and one
+	// sendfile call could not.
+	buf := copyBufs.Get().(*[]byte)
+	defer copyBufs.Put(buf)
+	n, err := io.CopyBuffer(writeOnly{s}, src, *buf)
 	if err != nil && s.err == nil {
-		s.err = err
+		s.err = err // reading the source failed (Write keeps write errors)
 	}
 	return n, err
+}
+
+var copyBufs = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
+
+// writeOnly hides statusRecorder's ReadFrom from io.Copy.
+type writeOnly struct{ s *statusRecorder }
+
+func (w writeOnly) Write(b []byte) (int, error) { return w.s.Write(b) }
+
+// extendDeadline gives the next write writeTimeout to complete: a client that
+// stops reading is dropped then, while a slow one that keeps reading may take
+// as long as a large image needs.
+func (s *statusRecorder) extendDeadline() {
+	if s.writeTimeout > 0 {
+		_ = http.NewResponseController(s.ResponseWriter).SetWriteDeadline(time.Now().Add(s.writeTimeout))
+	}
 }
 
 func (s *statusRecorder) status() int {

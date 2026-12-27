@@ -185,6 +185,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to bind TFTP server")
 		}
+		tftpServer.SetLimits(viper.GetInt("tftp.maxTransfers"), viper.GetInt("tftp.maxTransfersPerIP"))
 		tftpServer.Events = journal
 		tftpServer.Metrics = counters
 		go tftpServer.Serve(connTftp)
@@ -201,6 +202,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to bind HTTP API server")
 		}
+		httpServer.SetLimits(viper.GetInt("http.maxConns"), viper.GetInt("http.maxConnsPerIP"))
 		httpServer.Events = journal
 		httpServer.Metrics = counters
 		go httpServer.Serve(connHttp)
@@ -220,6 +222,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to bind TCP Syslog server")
 		}
+		syslogServer.SetLimits(viper.GetInt("syslog.maxConns"), viper.GetInt("syslog.maxConnsPerIP"))
 		syslogServer.Events = journal
 		syslogServer.Metrics = counters
 		go syslogServer.Serve()

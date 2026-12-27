@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -22,6 +23,16 @@ import (
 )
 
 func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.Addr) {
+	// One bad packet, or a manifest the store should have refused, must not
+	// take every service of the process down with it.
+	defer func() {
+		if r := recover(); r != nil {
+			server.logger.Error().
+				Interface("panic", r).
+				Bytes("stack", debug.Stack()).
+				Msg("DHCP handler panicked; packet dropped")
+		}
+	}()
 	var (
 		resp         *dhcpv4.DHCPv4
 		err          error

@@ -97,8 +97,22 @@ func (s *diskStore) ForgetManifest(id string) error {
 	return nil
 }
 
+// SetSuspended changes only the flag of the manifest as it is now, under
+// s.mu like every other write, so that it cannot bring back a manifest
+// deleted, or undo a PUT stored, meanwhile.
 func (s *diskStore) SetSuspended(id string, suspended bool) error {
-	return setSuspended(s, id, suspended)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.mem.Find(id)
+	if m == nil {
+		return nil
+	}
+	updated := *m
+	updated.Suspended = suspended
+	if err := s.writeFile(updated); err != nil {
+		return err
+	}
+	return s.mem.SetSuspended(id, suspended)
 }
 
 // writeFile persists a manifest as YAML. Caller holds s.mu.

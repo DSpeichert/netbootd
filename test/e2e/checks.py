@@ -376,6 +376,26 @@ def services():
     line = next((l for l in log_text().splitlines() if f"{tag}-UNKNOWN" in l), None)
     check("syslog from an address without a manifest is logged unattributed", line is not None and "manifest=" not in line, line)
 
+    # Messages that panicked the syslog library (and with it netbootd): over UDP and TCP,
+    # then a good one must still get through, and the API still answer.
+    bad = [b"<1>", b"<13>", b"-2 x", b"9223372036854775807 x", b"0 x", b"<13>Jan  2 15:04:05 host"]
+    for m in bad:
+        u.sendto(m, (SERVER, SYSLOG_PORT))
+        try:
+            t = socket.create_connection((SERVER, SYSLOG_PORT), timeout=5, source_address=(PROBE, 0))
+            t.sendall(m + b"\n")
+            t.close()
+        except OSError:
+            pass
+    u.sendto(f"<13>Dec 25 12:00:00 probe e2e: {tag}-AFTER".encode(), (SERVER, SYSLOG_PORT))
+    deadline = time.time() + 5
+    while time.time() < deadline and f"{tag}-AFTER" not in log_text():
+        time.sleep(0.2)
+    st, _, _ = req("GET", API_PORT, "/api/status", headers=AUTH)
+    check("syslog: malformed messages (that crashed go-syslog) leave netbootd running",
+          f"{tag}-AFTER" in log_text() and st == 200, st)
+    u.close()
+
     print("# Events and logs")
     st, hdr, body = req("GET", API_PORT, "/api/manifests/probe/logs", headers=AUTH)
     lines = body.decode().splitlines()
@@ -564,6 +584,28 @@ def ctl():
         rc, out, err = ctl_run("status", cwd=bindir, split=True)
         check("ctl run next to the netbootd binary does not read it as its config", rc == 0 and err == "" and "version:" in out,
               (rc, err[:300]))
+        # A netbootd.yml that others may write (planted in a shared directory) must not choose
+        # where ctl sends a token given in the environment.
+        planted = os.path.join(WORK, "planted-config")
+        os.makedirs(planted, exist_ok=True)
+        trap = socket.socket()
+        trap.bind((SERVER, 0))
+        trap.listen(4)
+        trap.settimeout(0.5)
+        cfg = os.path.join(planted, "netbootd.yml")
+        with open(cfg, "w") as f:
+            f.write(f"ctl:\n  url: http://{SERVER}:{trap.getsockname()[1]}\n")
+        os.chmod(cfg, 0o666)
+        rc, out, err = ctl_run("status", cwd=planted, split=True, env={"NETBOOTD_AUTHORIZATION": AUTH["Authorization"]})
+        try:
+            got_conn = trap.accept() is not None
+        except OSError:
+            got_conn = False
+        trap.close()
+        # With the file ignored, ctl tries the default API address: whether that answers
+        # does not matter here, only that the token did not go to the planted URL.
+        check("ctl ignores a world-writable netbootd.yml in its working directory, and says so",
+              not got_conn and "writable by others" in err, (got_conn, rc, err[:300]))
     with open(path, "w") as f:
         f.write("description: by ctl\n")
     rc, out = ctl_run("profiles", "apply", "-f", path, "--id", "ctl-profile")

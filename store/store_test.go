@@ -182,8 +182,8 @@ func TestNewStore_UnknownBackend(t *testing.T) {
 // TestSetSuspended_ConcurrentWithReads exercises SetSuspended racing with
 // concurrent reads on the memory and disk backends, whose Find/GetAll return
 // the pointer stored in the internal index. Run with -race: it must not flag
-// a data race, which it did before setSuspended copied the manifest before
-// mutating it (see store.go's setSuspended).
+// a data race, which it did before SetSuspended copied the manifest before
+// mutating it.
 func TestSetSuspended_ConcurrentWithReads(t *testing.T) {
 	for _, b := range []storeFactory{
 		{"memory", func(t *testing.T) Store { s, _ := NewMemoryStore(Config{}); return s }},
@@ -287,6 +287,68 @@ func TestPutManifest_InvalidReturnsErrInvalidManifest(t *testing.T) {
 			err = s.PutManifest(manifest.Manifest{ID: "no-ip"})
 			if !errors.Is(err, ErrInvalidManifest) {
 				t.Fatalf("missing IPv4: err = %v, want ErrInvalidManifest", err)
+			}
+		})
+	}
+}
+
+// SetSuspended must not bring back a manifest deleted, or undo a PUT stored,
+// while it runs: hammer both against it and check the final state is one a
+// serial order could give.
+func TestSetSuspended_AtomicWithWrites(t *testing.T) {
+	for _, b := range allBackends(t) {
+		t.Run(b.name, func(t *testing.T) {
+			s := b.make(t)
+			rounds := 50000 // the memory store's window is short
+			if b.name != "memory" {
+				rounds = 200
+			}
+			// race runs a and b at once, released together.
+			race := func(a, b func()) {
+				var wg sync.WaitGroup
+				start := make(chan struct{})
+				wg.Add(2)
+				go func() { defer wg.Done(); <-start; a() }()
+				go func() { defer wg.Done(); <-start; b() }()
+				close(start)
+				wg.Wait()
+			}
+			m := testManifest(t, "m", "10.0.0.5", "aa:bb:cc:dd:ee:01")
+			for round := 0; round < rounds; round++ {
+				m.Hostname = "old"
+				if err := s.PutManifest(m); err != nil {
+					t.Fatal(err)
+				}
+				race(func() { s.SetSuspended("m", round%2 == 0) }, func() { s.ForgetManifest("m") })
+				if s.Find("m") != nil {
+					t.Fatalf("round %d: SetSuspended brought back a deleted manifest", round)
+				}
+
+				s.PutManifest(m)
+				m2 := m
+				m2.Hostname = "new"
+				race(func() { s.SetSuspended("m", true) }, func() { s.PutManifest(m2) })
+				if got := s.Find("m"); got == nil || got.Hostname != "new" {
+					t.Fatalf("round %d: SetSuspended undid a PUT: %+v", round, got)
+				}
+				s.ForgetManifest("m")
+			}
+		})
+	}
+}
+
+func TestPutManifest_RejectsNonIPv4(t *testing.T) {
+	for _, b := range allBackends(t) {
+		t.Run(b.name, func(t *testing.T) {
+			s := b.make(t)
+			for _, cidr := range []string{"fd00::5/64", "::ffff:10.0.0.5/120"} {
+				m, err := manifest.ManifestFromYaml([]byte("id: v6\nipv4: "+cidr+"\nmac: [aa:bb:cc:dd:ee:02]\n"), "")
+				if err != nil {
+					continue // rejected by the parser already: fine too
+				}
+				if err := s.PutManifest(m); !errors.Is(err, ErrInvalidManifest) {
+					t.Errorf("%s: PutManifest err %v, want ErrInvalidManifest", cidr, err)
+				}
 			}
 		})
 	}

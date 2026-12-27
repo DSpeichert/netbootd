@@ -55,7 +55,8 @@ func (server *Server) registerAdmin(r *mux.Router, authorization string) {
 				return
 			}
 			id := mux.Vars(r)["id"]
-			// Under writeMu, like PUTs: SetSuspended reads, changes and stores.
+			// Under writeMu, like every manifest write: the Find below
+			// and the store then see the same manifest.
 			server.writeMu.Lock()
 			defer server.writeMu.Unlock()
 			if server.store.Find(id) == nil {

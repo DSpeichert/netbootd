@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	mfest "github.com/DSpeichert/netbootd/manifest"
@@ -192,5 +193,47 @@ func TestResolveRelativeLocalDirWithoutRoot(t *testing.T) {
 	m := &mfest.Manifest{Mounts: []mfest.Mount{{Path: "/f", PathIsPrefix: true, LocalDir: "files", AppendSuffix: true}}}
 	if _, err := Resolve(m, "", testRequest("/f/x")); !errors.Is(err, ErrForbidden) {
 		t.Errorf("err = %v, want ErrForbidden", err)
+	}
+}
+
+// A template that changes .Manifest.Vars must not change the manifest it was
+// given: the store shares that one with every other request.
+func TestResolveContentMutatingTemplate(t *testing.T) {
+	m := &mfest.Manifest{
+		ID: "m1",
+		Vars: map[string]interface{}{
+			"n":    map[string]interface{}{"k": "orig"},
+			"list": []interface{}{"a"},
+		},
+		Mounts: []mfest.Mount{{
+			Path: "/t",
+			Content: `{{ $_ := set .Manifest.Vars "seen" .RemoteIP.String }}` +
+				`{{ $_ := set .Manifest.Vars.n "k" "changed" }}` +
+				`{{ $_ := unset .Manifest.Vars "list" }}` +
+				`{{ len .Manifest.Vars }}`,
+		}},
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f, err := Resolve(m, "", testRequest("/t"))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			f.Body.Close()
+		}()
+	}
+	wg.Wait()
+	if _, ok := m.Vars["seen"]; ok {
+		t.Error("template's set reached the manifest")
+	}
+	if m.Vars["n"].(map[string]interface{})["k"] != "orig" {
+		t.Error("template's set on a nested map reached the manifest")
+	}
+	if _, ok := m.Vars["list"]; !ok {
+		t.Error("template's unset reached the manifest")
 	}
 }

@@ -51,7 +51,7 @@ a token in it is never sent to an API named by --api-url or $NETBOOTD_API_URL.`,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// An API error is not a usage error: print it alone.
 		cmd.SilenceUsage = true
-		noteUnreadable()
+		noteConfig()
 		switch ctlOutput {
 		case "", "table", "yaml", "json":
 			return nil
@@ -212,12 +212,23 @@ func init() {
 	})
 }
 
-// noteUnreadable says on stderr that a netbootd.yml there could not be read
-// (such as the server's, as another user) and none other was: ctl goes on
-// without one.
-func noteUnreadable() {
-	if config.Unreadable != nil && config.ReadErr != nil { // none read instead
-		fmt.Fprintf(os.Stderr, "note: %v: going on without it\n", config.Unreadable)
+// noteConfig says on stderr why a netbootd.yml found was not read: one
+// ignored for who owns or may write it (the user may well have meant it to
+// be read), and which one is read instead; or, when none is read, one this
+// user may not read (such as the server's). A file of the server's skipped
+// for another one is not mentioned.
+func noteConfig() {
+	writeNote(os.Stderr, config.IgnoredErr, config.Unreadable, config.ReadErr, viper.ConfigFileUsed())
+}
+
+func writeNote(w io.Writer, ignored, unreadable, readErr error, used string) {
+	switch {
+	case ignored != nil && readErr == nil:
+		fmt.Fprintf(w, "note: %v: using %s\n", ignored, used)
+	case ignored != nil:
+		fmt.Fprintf(w, "note: %v: going on without it\n", ignored)
+	case unreadable != nil && readErr != nil:
+		fmt.Fprintf(w, "note: %v: going on without it\n", unreadable)
 	}
 }
 
