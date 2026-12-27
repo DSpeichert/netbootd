@@ -1,0 +1,19 @@
+# Matches requests that checks.py sends from 10.99.0.50, the bridge's second address.
+id: probe
+ipv4: 10.99.0.50/24
+hostname: probe
+mac:
+  - 52:54:00:00:00:50
+ipxe: false
+bootFilename: hello.txt
+mounts:
+  - path: /hello.txt
+    content: "hello {{ .Manifest.Hostname }} from {{ .LocalIP }} to {{ .RemoteIP }}\n"
+  - path: /files
+    pathIsPrefix: true
+    localDir: files
+    appendSuffix: true
+  - path: /up
+    pathIsPrefix: true
+    proxy: http://10.99.0.1:9000/
+    appendSuffix: true

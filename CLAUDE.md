@@ -11,7 +11,11 @@ go test ./store -run TestStore_Contract -v   # single test
 go test -race ./store                  # store has concurrency tests; use -race when touching it
 go vet ./...
 ./netbootd --trace server -m ./examples/     # run locally (DHCP/TFTP need root / CAP_NET_BIND_SERVICE)
+test/e2e/run.sh                        # end-to-end: netbootd in a network namespace + QEMU PXE boot (sudo, qemu, KVM)
+test/e2e/run.sh --no-boot              # end-to-end service checks only
 ```
+
+CI (`.github/workflows/test.yml`) runs vet, `go test -race` and the end-to-end test. Add an end-to-end check in `test/e2e/checks.py` when changing protocol behavior.
 
 No Makefile or lint config. Releases are built by GoReleaser on `v*` tags (`.goreleaser.yml`); version info is injected via ldflags into `cmd.version`/`cmd.commit`/`cmd.date`.
 
