@@ -39,6 +39,12 @@ type Server struct {
 	// Metrics is served at /metrics and counts reports; nil: 404.
 	Metrics *metrics.Metrics
 
+	// Version and Started are reported by GET /api/status, with Config's
+	// result (the server's configuration, without secrets) if set.
+	Version string
+	Started time.Time
+	Config  func() map[string]interface{}
+
 	// writeMu serializes attaches and manifest PUTs, so that what attach
 	// checks (ID, MAC, address free) still holds when it stores.
 	writeMu sync.Mutex
@@ -168,6 +174,11 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 				return
 			}
 		}
+		// Stored under the body's ID: it must be the one the path names.
+		if m.ID != mux.Vars(r)["id"] {
+			http.Error(w, "the ID in the body differs from the path", http.StatusBadRequest)
+			return
+		}
 		server.writeMu.Lock()
 		err = store.PutManifest(m)
 		server.writeMu.Unlock()
@@ -202,6 +213,7 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 
 	server.registerProfiles(r, authorization, rootPath)
 	server.registerDiscovery(r, authorization)
+	server.registerAdmin(r, authorization)
 
 	// GET /metrics (Prometheus)
 	r.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {

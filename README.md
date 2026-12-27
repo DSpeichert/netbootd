@@ -321,11 +321,13 @@ Returns:
 <details>
 <summary>PUT /api/manifests/{id}</summary>
 Accepts a manifest in either JSON (`Content-type: application/json`) or YAML (default) format, of at most 1 MiB.
+Its `id` must be the one in the path.
 
 Returns:
 
 * 201 Created on success
-* 400 for malformed request (invalid manifest, or one naming a profile that does not exist)
+* 400 for malformed request (invalid manifest, an `id` other than the path's, or one naming a profile that does not
+  exist)
 * 413 for a body over 1 MiB
 
 </details>
@@ -335,6 +337,20 @@ Returns:
 Ensures that manifest with provided ID does not exist.
 
 Always returns 204, even if manifest already did not exist. The manifest's events are dropped too.
+</details>
+
+<details>
+<summary>POST /api/manifests/{id}/suspend-boot, POST /api/manifests/{id}/unsuspend-boot</summary>
+Suspends or unsuspends a manifest's boot by ID, as `/api/self/suspend-boot` does for the requester's own
+manifest; recorded as a `suspend` or `unsuspend` event with `by=api`. Returns 204, or 404 for an unknown ID.
+</details>
+
+<details>
+<summary>GET /api/status</summary>
+The server's version and start time; counts of manifests, suspended manifests, profiles and discovered clients; and
+its configuration (`config`: netbootd.yml, flags, environment and defaults merged, keys in lower case; `configFile` is
+the file it read). Only the keys netbootd reads are shown; `api.authorization` and `ctl.authorization` as `(set)`, and
+URLs without their user and password.
 </details>
 
 <details>
@@ -494,12 +510,47 @@ Global Flags:
 
 Run e.g. `./netbootd --trace server -m ./examples/`
 
-Without `--config`, the config file `netbootd.yml` is read from the first of `/etc/netbootd/`,
-`$HOME/.config/netbootd/` and the current directory that has one.
+Without `--config`, the config file `netbootd.yml` (or `netbootd.yaml`) is read from the first of `/etc/netbootd/`,
+`$HOME/.config/netbootd/` and the current directory that has one. Other formats need `--config` (its extension picks
+the format). A config file that is given or found but cannot be read or parsed is an error, as running without it
+(without its API token, say) would be worse. One there that this user may not read (or whose directory they may not
+search) stops the server; `netbootd ctl` reads the next one found instead (such as the user's
+own `~/.config/netbootd/netbootd.yml` when the server's in `/etc/netbootd/` is not theirs), or, with none, says so and goes
+on without one.
 
 `--address` sets the IP that TFTP, HTTP, Syslog and the API bind to, and that DHCP announces as the server
 identifier. DHCP itself always listens on `0.0.0.0:67` (clients without an address broadcast), bound to the interface
 given with `--interface`, or else to the interface that owns `--address`.
+
+## Command line client
+
+`netbootd ctl` manages a running netbootd through its HTTP API, from its own host or another one:
+
+```
+netbootd ctl status                                     # version, counts, configuration (secrets left out)
+netbootd ctl manifests list | get <id> [--effective] | apply -f <file> | delete <id>
+netbootd ctl manifests suspend <id> | unsuspend <id>
+netbootd ctl profiles list | get <id> | apply -f <file> [--id <id>] | delete <id> | next-ip <id>
+netbootd ctl discovered list | forget <mac>
+netbootd ctl discovered attach <mac> --profile <profile> [--id <id>] [--hostname <name>] [--ipv4 <address>]
+netbootd ctl events <manifest> [-t dhcp,http,...] [-n <count>] [-f]
+netbootd ctl logs <manifest> [-n <count>] [-f]
+```
+
+Lists print a table, single items YAML; `-o json` or `-o yaml` changes that, for programs: values as the server sent
+them. `events` and `logs` print a line per event, or with `-o json` a JSON object per line (also with `-f`). `-n` shows
+only the latest lines; `-f` keeps printing new events as they come, until interrupted. `apply` takes YAML or JSON
+(`.json`, or stdin starting with `{`) and stores it under the file's `id`; a profile file may leave it to `--id`.
+Otherwise, text that machines sent (hostnames, syslog lines) is printed without control and Unicode format characters,
+so that it cannot drive the terminal or reorder what it shows. Errors go to stderr, with a non-zero exit status.
+
+The API is found from `--api-url`, else `$NETBOOTD_API_URL`, else `ctl.url` in netbootd.yml, else `api.port` (and
+https, if the API's TLS certificate and key are set) on `address`'s IP or 127.0.0.1: the server's own API. The
+`Authorization` header comes from `--authorization`, else `$NETBOOTD_AUTHORIZATION`; else, from netbootd.yml, only
+for the API it is for: `ctl.authorization` for `ctl.url`, and `api.authorization` (else `ctl.authorization`) for the
+server's own API. So on the server's host its netbootd.yml is enough, and a token in it is not sent to an API named by
+`--api-url` or `$NETBOOTD_API_URL`. `--ca-cert` names a PEM file of CA certificates to trust for an https API; the
+client does not use `$HTTP_PROXY`. A request times out after 30 seconds (a long poll, its wait more).
 
 ## Manifest store
 

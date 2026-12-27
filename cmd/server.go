@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/DSpeichert/netbootd/api"
 	"github.com/DSpeichert/netbootd/config"
@@ -88,6 +89,13 @@ var serverCmd = &cobra.Command{
 			zerolog.SetGlobalLevel(zerolog.DebugLevel)
 		} else {
 			zerolog.SetGlobalLevel(zerolog.InfoLevel)
+		}
+		if config.Unreadable != nil {
+			// Running without it (no API token, other store) would be worse.
+			log.Fatal().Err(config.Unreadable).Msg("cannot read the config file")
+		}
+		if config.ReadErr != nil {
+			log.Debug().Err(config.ReadErr).Msg("no config file read")
 		}
 
 		// set up store per backend
@@ -223,6 +231,7 @@ var serverCmd = &cobra.Command{
 			log.Fatal().Err(err).Msg("Failed to create HTTP API server")
 		}
 		apiServer.Events = journal
+		apiServer.Version, apiServer.Started, apiServer.Config = version, time.Now(), config.Redacted
 		apiServer.Discovered = discovered
 		apiServer.Metrics = counters
 		connApi, err := net.ListenTCP("tcp", &net.TCPAddr{

@@ -47,9 +47,10 @@ allows for complete flexibility in provisioning machines.`,
 }
 
 func Execute() {
+	// Errors are printed here, once, to stderr (cobra would print them too).
+	rootCmd.SilenceErrors = true
 	if err := rootCmd.Execute(); err != nil {
-		config.InitZeroLog()
-		fmt.Println(err)
+		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
 }
