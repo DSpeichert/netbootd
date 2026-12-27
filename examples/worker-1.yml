@@ -1,0 +1,8 @@
+---
+# A machine that takes everything but its identity from the "workers" profile.
+id: worker-1
+ipv4: 192.168.17.150/24
+hostname: worker-1
+mac:
+  - aa:bb:cc:dd:ee:01
+profile: workers

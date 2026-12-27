@@ -11,6 +11,7 @@ import (
 	"github.com/DSpeichert/netbootd/dhcpd/arp"
 	"github.com/DSpeichert/netbootd/events"
 	mfest "github.com/DSpeichert/netbootd/manifest"
+	"github.com/DSpeichert/netbootd/store"
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"golang.org/x/net/ipv4"
 )
@@ -81,7 +82,7 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 		goto response
 	}
 
-	manifest = server.store.FindByMAC(req.ClientHWAddr)
+	manifest = store.Effective(server.store, server.store.FindByMAC(req.ClientHWAddr))
 	if manifest == nil {
 		server.logger.Info().
 			Str("MAC", req.ClientHWAddr.String()).

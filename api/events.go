@@ -14,6 +14,7 @@ import (
 
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/manifest"
+	"github.com/DSpeichert/netbootd/store"
 	"github.com/gorilla/mux"
 	"gopkg.in/yaml.v2"
 )
@@ -48,7 +49,7 @@ func (server *Server) selfManifest(w http.ResponseWriter, r *http.Request, autho
 		return nil, false
 	}
 
-	m = server.store.FindByIP(ip)
+	m = store.Effective(server.store, server.store.FindByIP(ip))
 	if m == nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return nil, false

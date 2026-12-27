@@ -13,6 +13,7 @@ import (
 
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/serve"
+	"github.com/DSpeichert/netbootd/store"
 )
 
 type Handler struct {
@@ -82,7 +83,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	manifest := h.server.store.FindByIP(manifestRaddr)
+	manifest := store.Effective(h.server.store, h.server.store.FindByIP(manifestRaddr))
 	if manifest == nil {
 		h.server.logger.Info().
 			Str("path", r.RequestURI).

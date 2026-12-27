@@ -187,3 +187,10 @@ func TestResolveEmptyMount(t *testing.T) {
 		t.Errorf("err = %v, want a server error", err)
 	}
 }
+
+func TestResolveRelativeLocalDirWithoutRoot(t *testing.T) {
+	m := &mfest.Manifest{Mounts: []mfest.Mount{{Path: "/f", PathIsPrefix: true, LocalDir: "files", AppendSuffix: true}}}
+	if _, err := Resolve(m, "", testRequest("/f/x")); !errors.Is(err, ErrForbidden) {
+		t.Errorf("err = %v, want ErrForbidden", err)
+	}
+}

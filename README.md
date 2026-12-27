@@ -175,6 +175,52 @@ mounts:
       boot
 ```
 
+## Profiles
+
+A profile holds settings that many manifests share. A manifest names it with `profile: <id>` and inherits whatever it
+leaves unset; the manifest stays the source of truth for everything it sets itself:
+
+* `domain`, `leaseDuration`, `bootFilename`: the profile's value when the manifest has none;
+* `dns`, `router`, `ntp`: the profile's list when the manifest has none;
+* `ipxe`: on when either turns it on (a manifest cannot turn it off again);
+* `mounts`: the manifest's, then the profile's, except those for a path the manifest already mounts (same `path`
+  and `pathIsPrefix`);
+* `vars`: the profile's, with the manifest's set over them, key by key.
+
+`id`, `ipv4`, `hostname`, `mac` and `suspended` are always the manifest's. Templates see the merged manifest as
+`.Manifest`. A change to a profile applies to its manifests at once. A manifest cannot name a profile that does not
+exist, and a profile cannot be deleted while a manifest names it.
+
+A profile can have an address pool, a range in one network, from which new machines attached to it get their address
+(the next one that no manifest uses). In networks larger than /31 the pool cannot include the network or broadcast
+address. Unknown keys in a profile (from `-m` or the API, in YAML or JSON) are an error, so a misspelt setting is not
+silently ignored; profiles restored from the `disk` store are read leniently, so that one key does not lose a profile.
+
+```yaml
+---
+id: workers
+description: Ubuntu workers in rack 3
+pool:
+  start: 192.168.17.100/24   # the prefix length is the one given to the machines
+  end: 192.168.17.199
+domain: test.local
+leaseDuration: 1h
+dns: [192.168.17.1]
+router: [192.168.17.1]
+ipxe: true
+bootFilename: install.ipxe
+vars:
+  role: worker
+mounts:
+  - path: /install.ipxe
+    content: |
+      #!ipxe
+      echo {{ .Manifest.Hostname }} is a {{ .Manifest.Vars.role }}
+```
+
+With `-m <dir>`, profiles are read from `<dir>/profiles/` before the manifests in `<dir>`. The `disk` store keeps them in
+`profiles/` under `store.diskPath`. See `examples/profiles/`.
+
 ## HTTP API
 
 When `api.authorization` is set, every endpoint except `/api/self/*` requires an `Authorization` header with exactly
@@ -189,7 +235,8 @@ Supports `Accept` header (if provided) that allows selecting a json output (`Acc
 
 <details>
 <summary>GET /api/manifests/{id}</summary>
-Returns a single manifest with ID provided in the URL path.
+Returns a single manifest with ID provided in the URL path, as it was stored. With `?effective=true`, returns it as the
+servers use it, merged with its profile.
 
 Supports `Accept` header (if provided) that allows selecting a json output (`Accept: application/json`).
 
@@ -202,12 +249,13 @@ Returns:
 
 <details>
 <summary>PUT /api/manifests/{id}</summary>
-Accepts a manifest in either JSON (`Content-type: application/json`) or YAML (default) format.
+Accepts a manifest in either JSON (`Content-type: application/json`) or YAML (default) format, of at most 1 MiB.
 
 Returns:
 
 * 201 Created on success
-* 400 for malformed request (invalid manifest)
+* 400 for malformed request (invalid manifest, or one naming a profile that does not exist)
+* 413 for a body over 1 MiB
 
 </details>
 
@@ -216,6 +264,38 @@ Returns:
 Ensures that manifest with provided ID does not exist.
 
 Always returns 204, even if manifest already did not exist. The manifest's events are dropped too.
+</details>
+
+<details>
+<summary>GET /api/profiles</summary>
+Returns a dictionary of all profiles keyed by their ID. Supports `Accept: application/json`.
+</details>
+
+<details>
+<summary>GET /api/profiles/{id}</summary>
+Returns a single profile; 404 if it does not exist. Supports `Accept: application/json`.
+</details>
+
+<details>
+<summary>PUT /api/profiles/{id}</summary>
+Accepts a profile in either JSON (`Content-type: application/json`) or YAML (default) format. The body may leave out
+the ID; if it has one, it must be the one in the path. Unknown keys are refused, in JSON and YAML (which also catches
+JSON sent without its `Content-Type`), and so is anything after the JSON object or a second YAML document. An empty body or `null` is refused
+(400), so a PUT that lost its body cannot empty a profile; send `{}` or `id: <id>` to store an empty one.
+
+Returns 201 on success, 400 for an invalid profile (e.g. a pool whose end is outside its network), 413 for a body over
+1 MiB.
+</details>
+
+<details>
+<summary>DELETE /api/profiles/{id}</summary>
+Ensures that the profile does not exist. Returns 204, or 409 while a manifest names it (the body names one).
+</details>
+
+<details>
+<summary>GET /api/profiles/{id}/next-ip</summary>
+Returns `{"ip": "192.168.17.100/24"}`, the first address of the profile's pool that no manifest uses. It is not
+reserved. Returns 404 for an unknown profile and 409 if the profile has no pool or its pool is used up.
 </details>
 
 <details>
@@ -262,6 +342,8 @@ with `?spoof=1.2.3.4` query parameter; when `api.authorization` is set, spoofing
 
 <details>
 <summary>GET /api/self/manifest</summary>
+The manifest is returned as the servers use it, merged with its profile.
+
 Returns a manifest matching requester's IP Address.
 
 Supports `Accept` header (if provided) that allows selecting a json output (`Accept: application/json`).
@@ -320,7 +402,7 @@ given with `--interface`, or else to the interface that owns `--address`.
 
 ## Manifest store
 
-Manifests live in a pluggable store, selected with `store.backend`:
+Manifests and profiles live in a pluggable store, selected with `store.backend`:
 
 * `memory` (default) — manifests exist only in RAM and are lost on restart.
 * `disk` — one YAML file per manifest under `store.diskPath`
@@ -343,5 +425,6 @@ manifests are mutable via the API afterwards.
 * [x] API TLS & Authentication
 * [x] Manifest persistence (API-configured manifests can persist to disk or sqlite)
 * [x] Pluggable store backends (memory, disk, sqlite; e.g. Redis/Etcd can follow)
+* [x] Profiles: settings shared by many manifests, with address pools
 * [x] Notifications (long-polling events API; machines can report their own status)
 * [x] Per-manifest logs available over API

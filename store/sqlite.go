@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/DSpeichert/netbootd/manifest"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	yaml "gopkg.in/yaml.v2"
 	_ "modernc.org/sqlite"
 )
 
@@ -79,13 +81,29 @@ func (s *sqliteStore) initSchema() error {
 			PRIMARY KEY (mac, id)
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_manifest_macs_mac ON manifest_macs(mac);`,
+		`CREATE TABLE IF NOT EXISTS profiles (
+			id   TEXT PRIMARY KEY,
+			data BLOB NOT NULL
+		);`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
 			return err
 		}
 	}
-	return nil
+	// manifests.profile came with profiles: add it to databases made before.
+	// Older rows name no profile, so NULL is right for them.
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info('manifests') WHERE name = 'profile';`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := s.db.Exec(`ALTER TABLE manifests ADD COLUMN profile TEXT;`); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_manifests_profile ON manifests(profile);`)
+	return err
 }
 
 // sqliteIPNorm is the hex-encoded 16-byte form used as the ip_norm column value.
@@ -101,7 +119,7 @@ func sqliteIPNorm(ip net.IP) string {
 }
 
 func (s *sqliteStore) LoadFromDirectory(path, rootPath string) error {
-	return loadFromDirectory(s.PutManifest, path, rootPath, s.logger)
+	return loadFromDirectory(s.PutManifest, s.PutProfile, path, rootPath, false, s.logger)
 }
 
 func (s *sqliteStore) PutManifest(m manifest.Manifest) error {
@@ -119,10 +137,21 @@ func (s *sqliteStore) PutManifest(m manifest.Manifest) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var profile any // NULL when the manifest names none
+	if m.Profile != "" {
+		profile = m.Profile
+		var one int
+		switch err := tx.QueryRow(`SELECT 1 FROM profiles WHERE id = ?;`, m.Profile).Scan(&one); {
+		case err == sql.ErrNoRows:
+			return unknownProfile(m)
+		case err != nil:
+			return err
+		}
+	}
 	if _, err := tx.Exec(
-		`INSERT INTO manifests(id, data, ip_norm) VALUES(?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET data=excluded.data, ip_norm=excluded.ip_norm;`,
-		m.ID, blob, sqliteIPNorm(m.IPv4.IP),
+		`INSERT INTO manifests(id, data, ip_norm, profile) VALUES(?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET data=excluded.data, ip_norm=excluded.ip_norm, profile=excluded.profile;`,
+		m.ID, blob, sqliteIPNorm(m.IPv4.IP), profile,
 	); err != nil {
 		return err
 	}
@@ -208,6 +237,83 @@ func (s *sqliteStore) GetAll() map[string]*manifest.Manifest {
 	}
 	if err := rows.Err(); err != nil {
 		s.logger.Error().Err(err).Msg("GetAll row iteration failed")
+	}
+	return res
+}
+
+func (s *sqliteStore) PutProfile(p manifest.Profile) error {
+	if err := validateProfile(p); err != nil {
+		return err
+	}
+	blob, err := yaml.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO profiles(id, data) VALUES(?,?)
+		ON CONFLICT(id) DO UPDATE SET data=excluded.data;`, p.ID, blob)
+	return err
+}
+
+func (s *sqliteStore) ForgetProfile(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var user string
+	switch err := tx.QueryRow(`SELECT id FROM manifests WHERE profile = ? LIMIT 1;`, id).Scan(&user); {
+	case err == nil:
+		return fmt.Errorf("%w by manifest %q", ErrProfileInUse, user)
+	case err != sql.ErrNoRows:
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM profiles WHERE id = ?;`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *sqliteStore) FindProfile(id string) *manifest.Profile {
+	var blob []byte
+	switch err := s.db.QueryRow(`SELECT data FROM profiles WHERE id = ?;`, id).Scan(&blob); {
+	case err == sql.ErrNoRows:
+		return nil
+	case err != nil:
+		s.logger.Error().Err(err).Str("id", id).Msg("profile query failed")
+		return nil
+	}
+	var p manifest.Profile
+	if err := yaml.Unmarshal(blob, &p); err != nil {
+		s.logger.Error().Err(err).Str("id", id).Msg("cannot decode stored profile")
+		return nil
+	}
+	return &p
+}
+
+func (s *sqliteStore) GetAllProfiles() map[string]*manifest.Profile {
+	res := make(map[string]*manifest.Profile)
+	rows, err := s.db.Query(`SELECT id, data FROM profiles;`)
+	if err != nil {
+		s.logger.Error().Err(err).Msg("profiles query failed")
+		return res
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var blob []byte
+		if err := rows.Scan(&id, &blob); err != nil {
+			s.logger.Error().Err(err).Msg("profiles row scan failed")
+			continue
+		}
+		var p manifest.Profile
+		if err := yaml.Unmarshal(blob, &p); err != nil {
+			s.logger.Error().Err(err).Str("id", id).Msg("cannot decode stored profile")
+			continue
+		}
+		res[id] = &p
+	}
+	if err := rows.Err(); err != nil {
+		s.logger.Error().Err(err).Msg("profiles row iteration failed")
 	}
 	return res
 }

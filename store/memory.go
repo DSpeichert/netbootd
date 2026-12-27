@@ -1,6 +1,8 @@
 package store
 
 import (
+	"fmt"
+	"maps"
 	"net"
 	"sync"
 
@@ -19,6 +21,8 @@ type memoryStore struct {
 	ip map[string]*manifest.Manifest
 	// mapping MAC address to Manifest
 	mac map[string]*manifest.Manifest
+	// mapping Profile ID to Profile
+	profiles map[string]*manifest.Profile
 
 	logger zerolog.Logger
 	mu     sync.RWMutex
@@ -29,6 +33,7 @@ func newMemoryStore() *memoryStore {
 		manifests: make(map[string]*manifest.Manifest),
 		ip:        make(map[string]*manifest.Manifest),
 		mac:       make(map[string]*manifest.Manifest),
+		profiles:  make(map[string]*manifest.Profile),
 		logger:    log.With().Str("module", "store").Str("backend", "memory").Logger(),
 	}
 }
@@ -39,7 +44,7 @@ func NewMemoryStore(cfg Config) (Store, error) {
 }
 
 func (s *memoryStore) LoadFromDirectory(path, rootPath string) error {
-	return loadFromDirectory(s.PutManifest, path, rootPath, s.logger)
+	return loadFromDirectory(s.PutManifest, s.PutProfile, path, rootPath, false, s.logger)
 }
 
 func (s *memoryStore) PutManifest(m manifest.Manifest) error {
@@ -49,6 +54,9 @@ func (s *memoryStore) PutManifest(m manifest.Manifest) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if m.Profile != "" && s.profiles[m.Profile] == nil {
+		return unknownProfile(m)
+	}
 
 	// Store a copy of the struct so a later mutation of the caller's Manifest
 	// value does not reach into the store. Note this is a shallow copy: the
@@ -121,6 +129,49 @@ func (s *memoryStore) GetAll() map[string]*manifest.Manifest {
 		out[k] = v
 	}
 	return out
+}
+
+func (s *memoryStore) PutProfile(p manifest.Profile) error {
+	if err := validateProfile(p); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.profiles[p.ID] = &p
+	return nil
+}
+
+func (s *memoryStore) ForgetProfile(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.profileInUse(id); err != nil {
+		return err
+	}
+	delete(s.profiles, id)
+	return nil
+}
+
+// profileInUse returns ErrProfileInUse (naming a user) if a manifest names
+// profile id. Caller holds s.mu.
+func (s *memoryStore) profileInUse(id string) error {
+	for _, m := range s.manifests {
+		if m.Profile == id {
+			return fmt.Errorf("%w by manifest %q", ErrProfileInUse, m.ID)
+		}
+	}
+	return nil
+}
+
+func (s *memoryStore) FindProfile(id string) *manifest.Profile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.profiles[id]
+}
+
+func (s *memoryStore) GetAllProfiles() map[string]*manifest.Profile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.profiles)
 }
 
 func (s *memoryStore) Close() error { return nil }

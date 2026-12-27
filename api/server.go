@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -88,6 +87,9 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
+		if queryFirst(r, "effective") == "true" { // as the servers use it, with its profile merged
+			m = storepkg.Effective(store, m)
+		}
 		var b []byte
 		var err error
 		if strings.Contains(r.Header.Get("Accept"), "application/json") {
@@ -136,13 +138,13 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 			return
 		}
 
-		buf, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "error reading request body: "+err.Error(), http.StatusBadRequest)
+		buf, ok := readBody(w, r)
+		if !ok {
 			return
 		}
+		var err error
 		var m manifest.Manifest
-		if r.Header.Get("Content-Type") == "application/json" {
+		if isJSON(r) {
 			m, err = manifest.ManifestFromJson(buf, rootPath)
 			if err != nil {
 				http.Error(w, "error loading manifest from json: "+err.Error(), http.StatusBadRequest)
@@ -182,6 +184,8 @@ func NewServer(store store.Store, authorization, rootPath string) (server *Serve
 
 		w.WriteHeader(http.StatusNoContent)
 	}).Methods("DELETE")
+
+	server.registerProfiles(r, authorization, rootPath)
 
 	// GET|POST /api/self/suspend-boot
 	r.HandleFunc("/api/self/suspend-boot", func(w http.ResponseWriter, r *http.Request) {
