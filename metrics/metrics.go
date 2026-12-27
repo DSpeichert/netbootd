@@ -64,7 +64,7 @@ func New(g Gauges) *Metrics {
 		}),
 		bootSeconds: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "netbootd_boot_to_report_seconds",
-			Help:    "Time from the start of a network boot (a DHCP reply giving PXE or UEFI HTTP boot firmware a boot file, or iPXE one when no boot is being timed or the timed one started more than 2 minutes earlier) to the machine's next report through /api/self/report.",
+			Help:    "Time from the start of a network boot (a DHCP reply giving PXE, UEFI HTTP boot or U-Boot firmware a boot file, or iPXE one when no boot is being timed or the timed one started more than 2 minutes earlier) to the machine's next report through /api/self/report.",
 			Buckets: []float64{30, 60, 120, 300, 600, 900, 1200, 1800, 2700, 3600, 7200},
 		}),
 		bootStart: map[string]time.Time{},
@@ -102,8 +102,9 @@ const (
 	// NoBoot: the reply gave no boot file (a lease renewal, a suspended
 	// manifest).
 	NoBoot Boot = iota
-	// FirmwareBoot: it gave the machine's PXE or UEFI HTTP boot firmware a
-	// boot file, which (re)starts the clock.
+	// FirmwareBoot: it gave the machine's boot firmware (PXE, UEFI HTTP
+	// boot or U-Boot, by vendor class) a boot file, which (re)starts the
+	// clock.
 	FirmwareBoot
 	// IPXEBoot: it gave iPXE a boot file. That starts the clock unless the
 	// clock was started within ChainWindow: iPXE chainloaded by the

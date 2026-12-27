@@ -1,6 +1,6 @@
 """Assertions for the netbootd end-to-end test; run by run.sh inside the test namespace.
 
-Usage: checks.py services | persistence | mark <name> | wait <name> <query> <secs> | chain | boot | suspended | uefi
+Usage: checks.py services | persistence | mark <name> | wait <name> <query> <secs> | chain | boot | suspended | uefi | pxe
 
 Standard library only. Talks to netbootd at 10.99.0.1 and sends "probe" traffic
 from 10.99.0.50 (the probe manifest's address). E2E_WORK is the run's work
@@ -85,12 +85,13 @@ def refused(err):
     return err not in (None, TFTP_TIMEOUT)
 
 
-def dhcp_discover(vendor, userclass=None, arch=None, mac=None, hostname=None):
-    """Broadcasts a DISCOVER for mac (default: the client's) on br0; returns (yiaddr, options dict) or None."""
+def dhcp_discover(vendor, userclass=None, arch=None, mac=None, hostname=None, prl=b"\x01\x03\x0c\x42\x43"):
+    """Broadcasts a DISCOVER for mac (default: the client's) on br0, asking for the options in prl;
+    returns (yiaddr, options dict, with the BOOTP header's file field under "file") or None."""
     xid = random.randint(0, 2**32 - 1)
     pkt = struct.pack("!BBBBIHH4s4s4s4s16s64s128s", 1, 1, 6, 0, xid, 0, 0x8000,
                       b"\0" * 4, b"\0" * 4, b"\0" * 4, b"\0" * 4, (mac or CLIENT_MAC) + b"\0" * 10, b"\0" * 64, b"\0" * 128)
-    opts = b"\x63\x82\x53\x63" + b"\x35\x01\x01" + b"\x37\x05\x01\x03\x0c\x42\x43"
+    opts = b"\x63\x82\x53\x63" + b"\x35\x01\x01" + bytes([55, len(prl)]) + prl
     if hostname:
         opts += bytes([12, len(hostname)]) + hostname.encode()
     opts += bytes([60, len(vendor)]) + vendor.encode()
@@ -121,6 +122,7 @@ def dhcp_discover(vendor, userclass=None, arch=None, mac=None, hostname=None):
             continue
         o[b[i]] = b[i + 2:i + 2 + b[i + 1]]
         i += 2 + b[i + 1]
+    o["file"] = b[108:236].split(b"\0")[0]
     return socket.inet_ntoa(b[16:20]), o
 
 
@@ -264,6 +266,7 @@ def services():
         check(f"{name} offer: address and boot file",
               yiaddr == CLIENT_IP and o.get(67, b"").rstrip(b"\0") == bootfile.encode() and o.get(54) == socket.inet_aton(SERVER),
               (yiaddr, o.get(67), o.get(54)))
+        check(f"{name} offer: the BOOTP file field holds the boot file too", o["file"] == o.get(67, b"").rstrip(b"\0"), o["file"])
         if vendor.startswith("HTTPClient"):
             check(f"{name} offer: vendor class HTTPClient", o.get(60) == b"HTTPClient", o.get(60))
             path = bootfile.split(str(HTTP_PORT), 1)[1]
@@ -276,6 +279,11 @@ def services():
             check("iPXE offer carries ipxe.no-pxedhcp (175.176=1)", o.get(175) == bytes([176, 1, 1]), o.get(175))
             check("iPXE offer: hostname and next-server", o.get(12) == b"e2e-client" and o.get(66, b"").rstrip(b"\0") == SERVER.encode(),
                   (o.get(12), o.get(66)))
+
+    # A PXE ROM that does not ask for option 67 (as U-Boot never does) reads the header.
+    r = dhcp_discover("PXEClient:Arch:00000:UNDI:002001", None, 0, prl=b"\x01\x03")
+    check("PXE ROM not asking for option 67: boot file in the BOOTP header only",
+          r is not None and r[1]["file"] == b"undionly.kpxe" and 67 not in r[1], r and (r[1]["file"], r[1].get(67)))
 
     print("# Syslog")
     tag = "E2E-%d" % random.randint(0, 1 << 30)
@@ -584,6 +592,29 @@ def uefi():
           con.strip().splitlines()[-1:] if con.strip() else "empty serial log")
 
 
+def pxe():
+    log, con = log_since("pxe"), serial("pxe")
+    evs, _ = get_events("client1", f"after={after('pxe')}")
+    dhcp = [e for e in evs if e["type"] == "dhcp"]
+    first = dhcp[0] if dhcp else None
+    check("UEFI PXE: the firmware got ipxe.efi as its boot file",
+          first is not None and first.get("fields", {}).get("bootFile") == "ipxe.efi", first)
+    size = os.path.getsize(os.path.join(REPO, "static", "ipxe.efi"))
+    sent = [l for l in log.splitlines() if re.search(r"transfer finished .*client=10\.99\.0\.101.*path=ipxe\.efi", l)]
+    check("TFTP: ipxe.efi sent to the firmware, complete", any("error=" not in l and re.search(rf"\bsent={size}\b", l) for l in sent), sent)
+    steps = [(e["type"], e["message"].split(" ")[0] if e["type"] == "dhcp" else e["message"]) for e in evs]
+    want = [("dhcp", "OFFER"), ("dhcp", "ACK"), ("tftp", "ipxe.efi"), ("dhcp", "OFFER"), ("dhcp", "ACK"),
+            ("tftp", "boot.ipxe"), ("http", "/alpine/vmlinuz-virt"), ("http", "/alpine/initramfs-virt")]
+    it = iter(steps)
+    check("events: the UEFI PXE boot, in order", all(w in it for w in want), steps)
+    # How long the firmware took from netbootd's offer to its request: a PXE
+    # ROM that holds the offer while it waits for ProxyDHCP shows here.
+    times = [(e["message"].split(" ")[0], e["time"]) for e in dhcp[:2]]
+    print("  firmware DHCP:", times)
+    check("UEFI PXE: Alpine took its DHCP lease from netbootd", f"udhcpc: lease of {CLIENT_IP} obtained from {SERVER}" in con,
+          con.strip().splitlines()[-1:] if con.strip() else "empty serial log")
+
+
 if __name__ == "__main__":
     phase = sys.argv[1]
     if phase == "mark":
@@ -591,7 +622,7 @@ if __name__ == "__main__":
     elif phase == "wait":
         wait(sys.argv[2], sys.argv[3], sys.argv[4])
     else:
-        {"services": lambda: (services(), profiles(), discovered(), metrics()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi}[phase]()
+        {"services": lambda: (services(), profiles(), discovered(), metrics()), "persistence": persistence, "chain": chain, "boot": boot, "suspended": suspended, "uefi": uefi, "pxe": pxe}[phase]()
     if failures:
         print(f"{len(failures)} check(s) failed in phase {phase}")
         sys.exit(1)

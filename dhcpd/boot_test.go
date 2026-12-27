@@ -1,7 +1,9 @@
 package dhcpd
 
 import (
+	"github.com/DSpeichert/netbootd/metrics"
 	"net"
+	"strings"
 	"testing"
 
 	mfest "github.com/DSpeichert/netbootd/manifest"
@@ -115,7 +117,74 @@ func TestSetBootFile(t *testing.T) {
 	pxe.UpdateOption(dhcpv4.OptParameterRequestList(dhcpv4.OptionBootfileName))
 	resp, _ := dhcpv4.NewReplyFromRequest(pxe)
 	s.setBootFile(pxe, resp, &mfest.Manifest{Ipxe: true}, ip)
-	if resp.BootFileNameOption() != "undionly.kpxe" || resp.ClassIdentifier() != "" {
-		t.Errorf("PXE: %q %q", resp.BootFileNameOption(), resp.ClassIdentifier())
+	if resp.BootFileNameOption() != "undionly.kpxe" || resp.BootFileName != "undionly.kpxe" || resp.ClassIdentifier() != "" ||
+		resp.Options.Has(dhcpv4.OptionVendorSpecificInformation) {
+		t.Errorf("PXE ROM: option 67 %q, file %q, vendor class %q", resp.BootFileNameOption(), resp.BootFileName, resp.ClassIdentifier())
+	}
+	long := strings.Repeat("a", 128)
+	resp, _ = dhcpv4.NewReplyFromRequest(pxe)
+	s.setBootFile(pxe, resp, &mfest.Manifest{BootFilename: long}, ip)
+	if resp.BootFileNameOption() != long || resp.BootFileName != "" {
+		t.Errorf("long boot file: file field %q", resp.BootFileName)
+	}
+
+	// No client gets PXE vendor options: iPXE (also vendor class PXEClient),
+	// a PXE ROM with nothing to boot, a client that is not PXE.
+	for name, c := range map[string]struct {
+		req      *dhcpv4.DHCPv4
+		manifest *mfest.Manifest
+	}{
+		"iPXE":         {request(t, "PXEClient:Arch:00000", "iPXE", archp(iana.INTEL_X86PC)), &mfest.Manifest{Ipxe: true, BootFilename: "boot.ipxe"}},
+		"no boot file": {request(t, "PXEClient:Arch:00000", "", archp(iana.INTEL_X86PC)), &mfest.Manifest{}},
+		"not PXE":      {request(t, "", "", nil), &mfest.Manifest{BootFilename: "x"}},
+	} {
+		c.req.UpdateOption(dhcpv4.OptParameterRequestList(dhcpv4.OptionBootfileName))
+		resp, _ := dhcpv4.NewReplyFromRequest(c.req)
+		s.setBootFile(c.req, resp, c.manifest, ip)
+		if resp.ClassIdentifier() != "" || resp.Options.Has(dhcpv4.OptionVendorSpecificInformation) {
+			t.Errorf("%s: vendor class %q, option 43 %v", name, resp.ClassIdentifier(), resp.Options.Get(dhcpv4.OptionVendorSpecificInformation))
+		}
+	}
+}
+
+func TestBootFileHeader(t *testing.T) {
+	s := &Server{HTTPPort: 8080}
+	ip := net.ParseIP("10.0.0.1")
+	for _, c := range []struct {
+		name           string
+		req            *dhcpv4.DHCPv4
+		manifest       *mfest.Manifest
+		header, option string
+	}{
+		// U-Boot reads the header and does not ask for option 67.
+		{"U-Boot, no iPXE", request(t, "U-Boot.armv8", "", nil), &mfest.Manifest{BootFilename: "boot.scr"}, "boot.scr", ""},
+		{"PXE ROM that did not ask", request(t, "PXEClient:Arch:00000", "", archp(iana.INTEL_X86PC)), &mfest.Manifest{Ipxe: true}, "undionly.kpxe", ""},
+		{"installed OS, iPXE manifest", request(t, "udhcp 1.36.1", "", nil), &mfest.Manifest{Ipxe: true, BootFilename: "boot.ipxe"}, "", ""},
+		{"suspended", request(t, "U-Boot.armv8", "", nil), &mfest.Manifest{BootFilename: "boot.scr", Suspended: true}, "", ""},
+	} {
+		resp, _ := dhcpv4.NewReplyFromRequest(c.req)
+		s.setBootFile(c.req, resp, c.manifest, ip)
+		if resp.BootFileName != c.header || resp.BootFileNameOption() != c.option {
+			t.Errorf("%s: header %q, option 67 %q", c.name, resp.BootFileName, resp.BootFileNameOption())
+		}
+		if got := replyBootFile(resp); got != c.header {
+			t.Errorf("%s: replyBootFile %q", c.name, got)
+		}
+	}
+}
+
+func TestUBootCountedAsBoot(t *testing.T) {
+	s := &Server{HTTPPort: 8080}
+	req := request(t, "U-Boot.armv8", "", nil)
+	resp, _ := dhcpv4.NewReplyFromRequest(req)
+	s.setBootFile(req, resp, &mfest.Manifest{BootFilename: "boot.scr"}, net.ParseIP("10.0.0.1"))
+	if got := bootKind(req, resp); got != metrics.FirmwareBoot {
+		t.Errorf("U-Boot: %v", got)
+	}
+	os := request(t, "udhcp 1.36.1", "", nil)
+	resp, _ = dhcpv4.NewReplyFromRequest(os)
+	s.setBootFile(os, resp, &mfest.Manifest{BootFilename: "boot.scr"}, net.ParseIP("10.0.0.1"))
+	if got := bootKind(os, resp); got != metrics.NoBoot {
+		t.Errorf("installed OS on an ipxe: false manifest: %v", got)
 	}
 }
