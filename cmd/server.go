@@ -195,6 +195,7 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to create HTTP server")
 		}
+		httpServer.SetAuthorization(viper.GetString("api.authorization"))
 		connHttp, err := net.ListenTCP("tcp", &net.TCPAddr{
 			IP:   addressIP,
 			Port: viper.GetInt("http.port"), // HTTP
@@ -257,8 +258,8 @@ var serverCmd = &cobra.Command{
 				log.Error().Err(err).Msg("Error initializing HTTP API listener!")
 			}()
 		}
-		if !viper.IsSet("api.authorization") {
-			log.Warn().Interface("api", connApi.Addr()).Msg("API is running without authentication, set Authorization in config!")
+		if viper.GetString("api.authorization") == "" {
+			log.Warn().Interface("api", connApi.Addr()).Msg("API is running without authentication, and ?spoof= on boot HTTP is open: set Authorization in config!")
 		}
 
 		// notify systemd

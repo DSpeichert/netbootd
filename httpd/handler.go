@@ -87,6 +87,14 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	spoofed := false
 	spoofIPs, ok := r.URL.Query()["spoof"]
 	if ok && len(spoofIPs[0]) > 0 {
+		if h.server.authorization != "" && !h.server.isToken(r.Header.Get("Authorization")) {
+			if ok, more := h.server.spoofRefusedLog.Allow(); ok {
+				h.server.logger.Warn().Str("client", raddr.String()).Int("more_refused", more).
+					Msg("spoofed request refused: wrong or no Authorization")
+			}
+			fail("Forbidden", http.StatusForbidden)
+			return
+		}
 		spoofed = true
 		manifestRaddr = net.ParseIP(spoofIPs[0])
 		if manifestRaddr == nil {
@@ -188,6 +196,25 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if file.Kind == serve.KindProxy {
 		// Resolve already validated the proxy URL, so the director cannot fail.
 		director, _ := file.Mount.ProxyDirector()
+		if h.server.authorization != "" {
+			// The API token (sent for ?spoof=, or by mistake) is not the
+			// upstream's to see; a machine's own credentials still go.
+			direct := director
+			director = func(out *http.Request) {
+				direct(out)
+				var keep []string
+				for _, v := range out.Header.Values("Authorization") {
+					if !h.server.isToken(v) {
+						keep = append(keep, v)
+					}
+				}
+				if keep == nil {
+					out.Header.Del("Authorization")
+				} else {
+					out.Header["Authorization"] = keep
+				}
+			}
+		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		r = r.WithContext(ctx)

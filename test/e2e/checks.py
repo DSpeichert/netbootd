@@ -221,10 +221,12 @@ def services():
     check("path without a mount is 404", st == 404, st)
     st, _, body = req("GET", HTTP_PORT, "/up/hello.txt", src=PROBE)
     check("proxy mount with appendSuffix", st == 200 and body == b"E2E upstream file\n", (st, body))
-    st, _, body = req("GET", HTTP_PORT, f"/boot.ipxe?spoof={CLIENT_IP}")
+    st, _, _ = req("GET", HTTP_PORT, f"/boot.ipxe?spoof={CLIENT_IP}")
+    check("spoof needs authorization", st == 403, st)
+    st, _, body = req("GET", HTTP_PORT, f"/boot.ipxe?spoof={CLIENT_IP}", headers=AUTH)
     check("spoof selects another manifest", st == 200 and body.startswith(b"#!ipxe"), (st, body[:40]))
     for name in ("ipxe.efi", "undionly.kpxe", "ipxe_arm64.efi"):
-        st, _, body = req("GET", HTTP_PORT, f"/{name}?spoof={CLIENT_IP}")
+        st, _, body = req("GET", HTTP_PORT, f"/{name}?spoof={CLIENT_IP}", headers=AUTH)
         with open(os.path.join(REPO, "static", name), "rb") as f:
             want = f.read()
         check(f"bundled {name} over HTTP", st == 200 and body == want, (st, len(body), len(want)))
@@ -316,7 +318,7 @@ def services():
         if vendor.startswith("HTTPClient"):
             check(f"{name} offer: vendor class HTTPClient", o.get(60) == b"HTTPClient", o.get(60))
             path = bootfile.split(str(HTTP_PORT), 1)[1]
-            st, _, body = req("GET", HTTP_PORT, f"{path}?spoof={CLIENT_IP}", src=PROBE)
+            st, _, body = req("GET", HTTP_PORT, f"{path}?spoof={CLIENT_IP}", src=PROBE, headers=AUTH)
             with open(os.path.join(REPO, "static", path.lstrip("/")), "rb") as f:
                 check(f"{name}: the URL serves the bundled iPXE build", st == 200 and body == f.read(), (st, len(body)))
         else:
