@@ -180,6 +180,10 @@ func escapeControl(s string) string {
 
 // writeMarshalled writes v as JSON if the client accepts it, else as YAML.
 func writeMarshalled(w http.ResponseWriter, r *http.Request, v any) {
+	writeMarshalledStatus(w, r, http.StatusOK, v)
+}
+
+func writeMarshalledStatus(w http.ResponseWriter, r *http.Request, status int, v any) {
 	var b []byte
 	var err error
 	if strings.Contains(r.Header.Get("Accept"), "application/json") {
@@ -193,6 +197,6 @@ func writeMarshalled(w http.ResponseWriter, r *http.Request, v any) {
 		http.Error(w, "error marshalling: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(status)
 	w.Write(b)
 }

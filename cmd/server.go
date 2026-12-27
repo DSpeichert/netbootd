@@ -8,6 +8,7 @@ import (
 	"github.com/DSpeichert/netbootd/api"
 	"github.com/DSpeichert/netbootd/config"
 	"github.com/DSpeichert/netbootd/dhcpd"
+	"github.com/DSpeichert/netbootd/discovery"
 	"github.com/DSpeichert/netbootd/events"
 	"github.com/DSpeichert/netbootd/httpd"
 	"github.com/DSpeichert/netbootd/store"
@@ -110,6 +111,7 @@ var serverCmd = &cobra.Command{
 
 		// What each manifest's machine did, served by the API's events and logs endpoints.
 		journal := events.New(viper.GetInt("events.limit"))
+		discovered := discovery.New(viper.GetInt("discovery.limit"))
 		journal.Exists = func(id string) bool { return st.Find(id) != nil }
 
 		hints := config.ServerHints{
@@ -124,6 +126,7 @@ var serverCmd = &cobra.Command{
 			log.Fatal().Err(err).Msg("Failed to create DHCP server")
 		}
 		dhcpServer.Events = journal
+		dhcpServer.Discovered = discovered
 		go dhcpServer.Serve()
 
 		var addressIP net.IP
@@ -191,6 +194,7 @@ var serverCmd = &cobra.Command{
 			log.Fatal().Err(err).Msg("Failed to create HTTP API server")
 		}
 		apiServer.Events = journal
+		apiServer.Discovered = discovered
 		connApi, err := net.ListenTCP("tcp", &net.TCPAddr{
 			IP:   addressIP,
 			Port: viper.GetInt("api.port"), // HTTP
