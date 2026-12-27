@@ -13,7 +13,9 @@
 # Needs: Linux, root (re-executes itself with sudo), Go (unless NETBOOTD_BIN is
 # set), iproute2, python3, curl; for the
 # boot also qemu-system-x86_64 with its iPXE option ROMs (Debian/Ubuntu:
-# qemu-system-x86 ipxe-qemu) and ideally /dev/kvm. Downloads the Alpine netboot
+# qemu-system-x86 ipxe-qemu) and ideally /dev/kvm; for the UEFI HTTP boot also
+# OVMF (ovmf: /usr/share/OVMF/OVMF_CODE_4M.fd), without which that boot is
+# skipped (except with $CI set, where it fails). Downloads the Alpine netboot
 # kernel and initramfs once into $E2E_CACHE.
 set -euo pipefail
 
@@ -54,7 +56,7 @@ if [ "$(id -u)" -ne 0 ]; then
 			fi
 		done
 	fi
-	exec sudo NETBOOTD_BIN="$NETBOOTD_BIN" E2E_CACHE="$CACHE" E2E_NETNS="$NS" \
+	exec sudo CI="${CI:-}" NETBOOTD_BIN="$NETBOOTD_BIN" E2E_CACHE="$CACHE" E2E_NETNS="$NS" \
 		E2E_BOOT_TIMEOUT="$BOOT_TIMEOUT" E2E_CHAIN_TIMEOUT="$CHAIN_TIMEOUT" E2E_ALPINE_URL="$ALPINE_URL" E2E_WORKDIR="${E2E_WORKDIR:-}" bash "$HERE/run.sh" "$@"
 fi
 
@@ -214,13 +216,17 @@ if [ "$BOOT" = 1 ]; then
 	else
 		echo "warning: /dev/kvm not usable, booting with TCG (slow)" >&2
 	fi
-	boot() { # boot <name> <seconds> <file> <regex in file that ends the boot early>
+	# boot <name> <seconds> <file> <regex in file that ends the boot early> [QEMU options]
+	# The NIC boots with QEMU's iPXE option ROM unless the options set NIC.
+	NIC=""
+	boot() {
 		local name=$1 secs=$2 file=$3 until=$4 qpid
+		shift 4
 		: >"$WORK/$name.serial"
 		ip netns exec "$NS" qemu-system-x86_64 "${ACCEL[@]}" -m 512 -smp 1 -display none -monitor none \
-			-serial "file:$WORK/$name.serial" -no-reboot -boot n \
+			-serial "file:$WORK/$name.serial" -no-reboot -boot n "$@" \
 			-netdev tap,id=n0,ifname=tap0,script=no,downscript=no \
-			-device virtio-net-pci,netdev=n0,mac=52:54:00:00:00:01 >"$WORK/$name.qemu.log" 2>&1 &
+			-device "virtio-net-pci,netdev=n0,mac=52:54:00:00:00:01$NIC" >"$WORK/$name.qemu.log" 2>&1 &
 		qpid=$!
 		for _ in $(seq 1 "$secs"); do
 			if grep -aqE "$until" "$file"; then break; fi
@@ -255,6 +261,27 @@ if [ "$BOOT" = 1 ]; then
 	checks mark suspended
 	boot suspended 30 "$WORK/suspended.serial" 'udhcpc: lease of'
 	checks suspended
+
+	# UEFI HTTP boot: OVMF's own network stack (no iPXE option ROM), with its
+	# PXE turned off so that it goes straight to HTTP boot over IPv4; it gets
+	# the URL of the bundled ipxe.efi, which then boots Alpine as above.
+	OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
+	if [ -r "$OVMF_CODE" ] && [ -r "$OVMF_VARS" ]; then
+		log "booting client1 with UEFI HTTP boot: OVMF -> http://.../ipxe.efi -> boot.ipxe -> Alpine (up to ${BOOT_TIMEOUT}s)"
+		checks mark uefi
+		cp "$OVMF_VARS" "$WORK/ovmf-vars.fd"
+		NIC=",romfile="
+		boot uefi "$BOOT_TIMEOUT" "$WORK/uefi.serial" 'udhcpc: lease of' -machine q35 \
+			-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" -drive "if=pflash,format=raw,file=$WORK/ovmf-vars.fd" \
+			-fw_cfg name=opt/org.tianocore/IPv4PXESupport,string=n -fw_cfg name=opt/org.tianocore/IPv6PXESupport,string=n
+		NIC=""
+		checks uefi
+	elif [ -n "${CI:-}" ]; then
+		echo "FAIL no OVMF ($OVMF_CODE): CI must run the UEFI HTTP boot" >&2
+		FAILED=1
+	else
+		echo "warning: no OVMF ($OVMF_CODE), skipping the UEFI HTTP boot" >&2
+	fi
 fi
 
 if [ "${FAILED:-0}" = 1 ]; then

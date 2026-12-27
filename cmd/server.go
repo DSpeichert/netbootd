@@ -151,6 +151,7 @@ var serverCmd = &cobra.Command{
 		}
 		dhcpServer.Events = journal
 		dhcpServer.Discovered = discovered
+		dhcpServer.HTTPPort = hints.HttpPort
 		dhcpServer.Metrics = counters
 		go dhcpServer.Serve()
 

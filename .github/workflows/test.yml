@@ -33,7 +33,7 @@ jobs:
       - name: Install QEMU
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 ipxe-qemu
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ipxe-qemu ovmf
       - uses: actions/cache@v6
         with:
           path: ~/.cache/netbootd-e2e/alpine

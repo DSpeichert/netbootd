@@ -65,7 +65,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Method != http.MethodGet {
+	// HEAD too: UEFI HTTP boot firmware asks for the size of the image first.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
 		fail("method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -207,6 +209,9 @@ func (h Handler) record(manifestID string, r *http.Request, client net.IP, kind 
 	}
 	if kind != "" {
 		fields["kind"] = string(kind)
+	}
+	if r.Method != http.MethodGet {
+		fields["method"] = r.Method
 	}
 	if err != nil {
 		fields["error"] = err.Error()

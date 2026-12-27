@@ -21,7 +21,8 @@ mounts:
   # again and reports back with a beacon request, then stops. (Booting a
   # kernel through undionly.kpxe under QEMU's iPXE ROM hangs now and then,
   # before the kernel starts, so the kernel is booted by QEMU's iPXE.)
-  # stage "kernel": boot Alpine. The beacon requests let checks.py see how
+  # stage "kernel": boot Alpine (initrd= is for the kernel's EFI stub, under
+  # UEFI: it names the initrd iPXE loaded; a BIOS boot ignores it). The beacon requests let checks.py see how
   # far iPXE got (iPXE prints only to the VGA console).
   - path: /boot.ipxe
     content: |
@@ -32,7 +33,7 @@ mounts:
       {{- else }}
       imgfetch {{ .HttpBaseUrl }}/beacon/script?id={{ .Manifest.ID }}&ip={{ .Manifest.IPv4.IP }}&host={{ .Manifest.Hostname | upper }}&var={{ .Manifest.Vars.greeting }} ||
       imgfetch {{ .HttpBaseUrl }}/files/payload.txt && imgfree payload.txt ||
-      kernel {{ .HttpBaseUrl }}/alpine/vmlinuz-virt console=ttyS0 ip=dhcp E2E_MARKER=netbootd
+      kernel {{ .HttpBaseUrl }}/alpine/vmlinuz-virt console=ttyS0 ip=dhcp E2E_MARKER=netbootd initrd=initramfs-virt
       initrd {{ .HttpBaseUrl }}/alpine/initramfs-virt
       boot
       {{- end }}

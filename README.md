@@ -47,6 +47,20 @@ netbootd can serve local files using the `path.localDir` configuration option.
 netbootd also contains a bundled version of [iPXE](https://ipxe.org/), which allows
 downloading (typically) kernel and initrd over HTTP instead of TFTP.
 
+### Boot files by client
+
+With `ipxe: true`, a client that is not iPXE gets the bundled iPXE build for its architecture (DHCP option 93):
+`undionly.kpxe` for BIOS, `ipxe_arm64.efi` for ARM64 UEFI, `ipxe.efi` for other UEFI clients. iPXE, recognized by its
+user class, and any client of a manifest with `ipxe: false`, gets `bootFilename`.
+
+UEFI firmware doing **HTTP boot** (vendor class `HTTPClient...`) gets the boot file as a URL on netbootd's HTTP server,
+e.g. `http://10.0.0.1:8080/ipxe.efi`, and the `HTTPClient` vendor class back, as the UEFI specification requires;
+a `bootFilename` that is already an `http(s)://` URL is given as it is, and one with another scheme (`tftp://...`), or
+none, gives the client no boot file. The firmware so needs no TFTP; iPXE, which it then runs, fetches `bootFilename` by
+TFTP unless that is an `http://` URL. The HTTP server answers `HEAD` as well as `GET`, as the firmware asks for the
+image size first. Under UEFI, an EFI-stub Linux kernel
+booted by the bundled iPXE needs `initrd=<name>` on its command line (the name of the `initrd` iPXE loaded) to use it.
+
 ## Syslog
 
 netbootd includes a syslog server to allow collecting and displaying a machine's logs during installation.
@@ -56,7 +70,8 @@ Messages from the address of a manifest are kept with that manifest's events and
 ## Events
 
 netbootd keeps, per manifest, what the machine did: DHCP replies sent to it (`dhcp`), TFTP and HTTP requests
-(`tftp`, `http`, with path, bytes sent, mount kind, an error if it failed and, for HTTP, the status), syslog messages
+(`tftp`, `http`, with path, bytes sent, mount kind, an error if it failed and, for HTTP, the status and the method
+when it is not GET: UEFI HTTP boot firmware sends `HEAD` before its `GET`), syslog messages
 (`syslog`), suspend and unsuspend calls (`suspend`, `unsuspend`), statuses the machine reports itself (`report`,
 see `/api/self/report`), and its manifest being made for a discovered client (`attach`). Every event has a sequence number (`seq`) that increases across all manifests.
 

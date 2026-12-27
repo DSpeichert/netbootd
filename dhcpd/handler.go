@@ -5,7 +5,9 @@ package dhcpd
 import (
 	"errors"
 	"net"
+	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/DSpeichert/netbootd/dhcpd/arp"
@@ -148,23 +150,7 @@ func (server *Server) HandleMsg4(buf []byte, oob *ipv4.ControlMessage, peer net.
 		resp.Options.Update(dhcpv4.OptTFTPServerName(localIp.String()))
 	}
 
-	if req.IsOptionRequested(dhcpv4.OptionBootfileName) && !manifest.Suspended {
-		// serve iPXE script if user-class is iPXE, or whatever the user chooses if iPXE is disabled
-		if stringSlicesEqual(req.UserClass(), []string{"iPXE"}) || !manifest.Ipxe {
-			resp.Options.Update(dhcpv4.OptBootFileName(manifest.BootFilename))
-		} else if len(req.ClientArch()) > 0 && req.ClientArch()[0] > 0 {
-			// likely UEFI (not BIOS)
-			if strings.Contains(req.ClassIdentifier(), "PXEClient:Arch:00011") {
-				resp.Options.Update(dhcpv4.OptBootFileName("ipxe_arm64.efi"))
-			} else {
-				resp.Options.Update(dhcpv4.OptBootFileName("ipxe.efi"))
-			}
-			//bootFileSize = 1
-		} else {
-			resp.Options.Update(dhcpv4.OptBootFileName("undionly.kpxe"))
-			//bootFileSize = 1
-		}
-	}
+	server.setBootFile(req, resp, manifest, localIp)
 
 	if req.IsOptionRequested(dhcpv4.OptionBootFileSize) && bootFileSize > 0 {
 		resp.Options.Update(dhcpv4.Option{
@@ -375,4 +361,88 @@ func discovered(req *dhcpv4.DHCPv4, ifName string) discovery.Client {
 	}
 	c.Interface = ifName
 	return c
+}
+
+// httpClientClass is the vendor class (option 60) of UEFI HTTP boot
+// clients, which a server must send back (UEFI specification, HTTP Boot).
+const httpClientClass = "HTTPClient"
+
+// isHTTPBootClient reports whether the client is UEFI firmware asking for
+// HTTP boot (not iPXE, which goes by its user class).
+func isHTTPBootClient(req *dhcpv4.DHCPv4) bool {
+	return strings.HasPrefix(req.ClassIdentifier(), httpClientClass)
+}
+
+// bootFile names the file a client should boot: the manifest's boot file
+// for iPXE (or when the manifest does not use iPXE), else the bundled iPXE
+// build for the client's architecture.
+func bootFile(req *dhcpv4.DHCPv4, manifest *mfest.Manifest) string {
+	if stringSlicesEqual(req.UserClass(), []string{"iPXE"}) || !manifest.Ipxe {
+		return manifest.BootFilename
+	}
+	var arch iana.Arch = iana.INTEL_X86PC
+	if isHTTPBootClient(req) {
+		arch = iana.EFI_X86_64_HTTP // HTTP boot is UEFI: never the BIOS build
+	}
+	if a := req.ClientArch(); len(a) > 0 {
+		arch = a[0]
+	}
+	switch arch {
+	case iana.INTEL_X86PC:
+		return "undionly.kpxe"
+	case iana.EFI_ARM64, iana.EFI_ARM64_HTTP:
+		return "ipxe_arm64.efi"
+	default: // x86-64 UEFI, over PXE or HTTP; other architectures have no bundled build
+		return "ipxe.efi"
+	}
+}
+
+// bootURL is the HTTP URL of a boot file on this server, for HTTP boot. A
+// boot file that is already an http(s) URL is used as it is. It reports
+// false for no boot file, or a URL with another scheme (such as tftp://),
+// which HTTP boot cannot fetch. Anything without "://" is a path, even with
+// a colon in it (grub:x.efi).
+func (server *Server) bootURL(localIP net.IP, file string) (string, bool) {
+	if file == "" {
+		return "", false
+	}
+	if strings.Contains(file, "://") {
+		if u, err := url.Parse(file); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			return file, true
+		}
+		return "", false
+	}
+	port := server.HTTPPort
+	if port == 0 {
+		port = 80
+	}
+	host := localIP.String()
+	if port != 80 {
+		host = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return (&url.URL{Scheme: "http", Host: host, Path: "/" + strings.TrimPrefix(file, "/")}).String(), true
+}
+
+// setBootFile puts the boot file for the client into resp (option 67), unless
+// the manifest is suspended or the client did not ask for one. UEFI HTTP boot
+// clients say so in their vendor class and must get it back, with a URL as
+// the boot file; they may not ask for option 67.
+func (server *Server) setBootFile(req, resp *dhcpv4.DHCPv4, manifest *mfest.Manifest, localIp net.IP) {
+	if !(req.IsOptionRequested(dhcpv4.OptionBootfileName) || isHTTPBootClient(req)) || manifest.Suspended {
+		return
+	}
+	file := bootFile(req, manifest)
+	if isHTTPBootClient(req) {
+		// No URL (and no HTTPClient class, which would make it an HTTP boot
+		// offer) without a boot file that HTTP can serve.
+		u, ok := server.bootURL(localIp, file)
+		if !ok {
+			server.logger.Warn().Str("manifest", manifest.ID).Str("bootFilename", file).
+				Msg("UEFI HTTP boot client, but no boot file to give it a URL for")
+			return
+		}
+		file = u
+		resp.Options.Update(dhcpv4.OptClassIdentifier(httpClientClass))
+	}
+	resp.Options.Update(dhcpv4.OptBootFileName(file))
 }
